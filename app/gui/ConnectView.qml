@@ -1,0 +1,685 @@
+import QtQuick 2.9
+import QtQuick.Controls 2.2
+import QtQuick.Layouts 1.3
+import QtQuick.Controls.Material 2.2
+
+import ComputerManager 1.0
+import QuickConnect 1.0
+import BoxoUpdater 1.0
+
+// BoxoLight: the only screen there is before the stream.
+// New connection on top, favorite and recent hosts below.
+Item {
+    id: connectView
+    objectName: "Подключение"
+
+    readonly property bool busy: quickConnect.state === QuickConnect.Connecting ||
+                                 quickConnect.state === QuickConnect.Starting
+    readonly property bool pairing: quickConnect.state === QuickConnect.Pairing
+
+    // Set when the address was passed on the command line
+    property bool autoConnectPending: initialAddress.length > 0
+
+    // In the main window a connection opens in a window of its own (another
+    // process) and this one stays free. That other window is us too, with
+    // sessionMode set: no lists, just the progress, the code and the stream.
+    readonly property bool sessionMode: shell.sessionMode
+    property bool sessionStreaming: false
+    property string launchedAddress: ""
+
+    // Hosts shown on the current tab: favorites or everything, most recent first
+    readonly property var shownHosts: {
+        var all = quickConnect.hosts
+        if (hostTabs.currentIndex !== 0) {
+            return all
+        }
+        var favorites = []
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].favorite) {
+                favorites.push(all[i])
+            }
+        }
+        return favorites
+    }
+
+    function startConnection(address) {
+        if (connectView.busy || connectView.pairing) {
+            return
+        }
+        if (address !== undefined) {
+            addressField.text = address
+        }
+        if (addressField.text.trim().length === 0) {
+            return
+        }
+        if (sessionMode) {
+            quickConnect.connectTo(ComputerManager, addressField.text)
+        }
+        else if (shell.startSession(addressField.text)) {
+            launchedAddress = addressField.text.trim()
+            launchedTimer.restart()
+        }
+    }
+
+    Timer {
+        id: launchedTimer
+        interval: 6000
+        onTriggered: connectView.launchedAddress = ""
+    }
+
+    // The other windows add hosts to the lists; and who is online changes
+    Timer {
+        interval: 8000
+        running: !connectView.sessionMode && window.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: quickConnect.refreshHosts()
+    }
+
+    Timer {
+        id: sessionStartTimer
+        interval: 1500
+        onTriggered: connectView.startConnection(initialAddress)
+    }
+
+    // "Cancel" in a connection window closes it
+    Timer {
+        id: sessionIdleTimer
+        interval: 300
+        onTriggered: {
+            if (quickConnect.state === QuickConnect.Idle && !connectView.sessionStreaming) {
+                window.sessionOver()
+            }
+        }
+    }
+
+    function hasFavorites() {
+        var all = quickConnect.hosts
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].favorite) {
+                return true
+            }
+        }
+        return false
+    }
+
+    Component.onCompleted: {
+        // Open on the favorites unless there are none yet
+        hostTabs.currentIndex = hasFavorites() ? 0 : 1
+    }
+
+    StackView.onActivated: {
+        toolBar.visible = true
+        addressField.forceActiveFocus()
+
+        if (sessionMode && sessionStreaming) {
+            // Back from the stream: this window has done its job
+            window.sessionOver()
+            return
+        }
+
+        if (autoConnectPending) {
+            autoConnectPending = false
+            if (sessionMode && sessionDelay > 0) {
+                sessionStartTimer.interval = sessionDelay
+                sessionStartTimer.start()
+            }
+            else {
+                startConnection(initialAddress)
+            }
+        }
+    }
+
+    QuickConnect {
+        id: quickConnect
+
+        onStateChanged: {
+            if (connectView.sessionMode && state === QuickConnect.Idle) {
+                sessionIdleTimer.restart()
+            }
+        }
+
+        onSessionCreated: function(appName, session, isResume) {
+            connectView.sessionStreaming = true
+            var component = Qt.createComponent("StreamSegue.qml")
+            stackView.push(component, {
+                "appName": appName,
+                "session": session,
+                "isResume": isResume
+            })
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 28
+        anchors.rightMargin: 28
+        anchors.topMargin: 22
+        anchors.bottomMargin: 18
+        spacing: 16
+
+        // --- A newer version ---
+        Rectangle {
+            Layout.fillWidth: true
+            visible: !connectView.sessionMode &&
+                     (updater.latestVersion.length > 0 || updater.state === BoxoUpdater.Installing)
+            implicitHeight: 64
+            radius: 16
+            color: "#12283A"
+            border.width: 1
+            border.color: "#2C5278"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 14
+                spacing: 14
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pointSize: 11
+                        font.bold: true
+                        text: {
+                            switch (updater.state) {
+                            case BoxoUpdater.Downloading:
+                                return "Загрузка обновления… " + Math.round(updater.progress * 100) + "%"
+                            case BoxoUpdater.Installing:
+                                return "Установка обновления…"
+                            case BoxoUpdater.Failed:
+                                return "Обновление не установлено"
+                            default:
+                                return "Доступна новая версия: " + updater.latestVersion
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        opacity: 0.65
+                        font.pointSize: 9
+                        color: updater.state === BoxoUpdater.Failed ? "#FF8A8A" : Material.foreground
+                        text: {
+                            switch (updater.state) {
+                            case BoxoUpdater.Downloading:
+                                return "BoxoLight перезапустится сам."
+                            case BoxoUpdater.Installing:
+                                return "Система может спросить пароль администратора. BoxoLight перезапустится сам."
+                            case BoxoUpdater.Failed:
+                                return updater.errorText
+                            default:
+                                return "У вас " + updater.currentVersion + ". Обновление скачается и установится само."
+                            }
+                        }
+                    }
+                }
+
+                BoxoButton {
+                    implicitHeight: 40
+                    visible: updater.state === BoxoUpdater.Available || updater.state === BoxoUpdater.Failed
+                    text: updater.state === BoxoUpdater.Failed ? "Повторить" : "Обновить"
+                    onClicked: updater.install()
+                }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 16
+                anchors.bottomMargin: 6
+                visible: updater.state === BoxoUpdater.Downloading
+                width: (parent.width - 32) * updater.progress
+                height: 3
+                radius: 1.5
+                color: "#4FA3E3"
+            }
+        }
+
+        // The connection just started lives in another window
+        Label {
+            Layout.fillWidth: true
+            visible: connectView.launchedAddress.length > 0
+            opacity: 0.7
+            font.pointSize: 10
+            text: "Подключение к " + connectView.launchedAddress + " открывается в отдельном окне."
+        }
+
+        // --- New connection ---
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: heroColumn.implicitHeight + 52
+            radius: 20
+            border.width: 1
+            border.color: "#24405E"
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "#16304D" }
+                GradientStop { position: 1.0; color: "#101D2D" }
+            }
+
+            ColumnLayout {
+                id: heroColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 28
+                anchors.rightMargin: 28
+                spacing: 6
+
+                Label {
+                    text: connectView.sessionMode ? "Подключение" : "Подключиться к компьютеру"
+                    font.pointSize: 19
+                    font.bold: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 10
+                    wrapMode: Text.Wrap
+                    opacity: 0.6
+                    font.pointSize: 10
+                    visible: !connectView.sessionMode
+                    text: "Введите адрес, который показан в BoxoLight на том компьютере — в разделе «Этот компьютер»."
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    TextField {
+                        id: addressField
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 54
+                        font.pointSize: 16
+                        leftPadding: 18
+                        rightPadding: 18
+                        topPadding: 0
+                        bottomPadding: 0
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: quickConnect.lastAddress
+                        selectByMouse: true
+                        enabled: !connectView.busy && !connectView.pairing && !connectView.sessionMode
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+
+                        background: Rectangle {
+                            radius: 14
+                            color: "#0B121C"
+                            border.width: addressField.activeFocus ? 2 : 1
+                            border.color: addressField.activeFocus ? "#4FA3E3" : "#27405C"
+                        }
+
+                        Component.onCompleted: selectAll()
+
+                        Label {
+                            anchors.fill: parent
+                            anchors.leftMargin: 18
+                            verticalAlignment: Text.AlignVCenter
+                            visible: addressField.text.length === 0
+                            text: "IP-адрес, например 192.168.1.20"
+                            font: addressField.font
+                            color: "#5E7388"
+                            elide: Text.ElideRight
+                        }
+
+                        Keys.onReturnPressed: connectView.startConnection()
+                        Keys.onEnterPressed: connectView.startConnection()
+                    }
+
+                    BoxoButton {
+                        Layout.preferredHeight: 54
+                        Layout.preferredWidth: 190
+                        font.pointSize: 12
+                        visible: quickConnect.state !== QuickConnect.Connecting
+                        enabled: !connectView.busy && !connectView.pairing && addressField.text.trim().length > 0
+                        text: connectView.sessionMode ? "Повторить" : "Подключиться"
+                        onClicked: connectView.startConnection()
+                    }
+
+                    BoxoButton {
+                        Layout.preferredHeight: 54
+                        Layout.preferredWidth: 190
+                        font.pointSize: 12
+                        primary: false
+                        visible: quickConnect.state === QuickConnect.Connecting
+                        text: "Отмена"
+                        onClicked: quickConnect.cancel()
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    Layout.preferredHeight: 26
+                    spacing: 10
+                    visible: quickConnect.state !== QuickConnect.Idle
+
+                    BusyIndicator {
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: 26
+                        visible: connectView.busy || connectView.pairing
+                        running: visible
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font.pointSize: 10
+                        color: quickConnect.state === QuickConnect.Failed ? "#FF8A8A" : Material.foreground
+                        text: {
+                            switch (quickConnect.state) {
+                            case QuickConnect.Connecting:
+                                return "Подключение к " + quickConnect.hostName + "…"
+                            case QuickConnect.Starting:
+                                return "Запуск рабочего стола…"
+                            case QuickConnect.Pairing:
+                                return "Ожидание подтверждения на компьютере «" + quickConnect.hostName + "»…"
+                            case QuickConnect.Failed:
+                                return quickConnect.errorText
+                            default:
+                                return ""
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Pairing (shown instead of the host lists) ---
+        BoxoCard {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: connectView.pairing
+            implicitHeight: 260
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, 480)
+                spacing: 10
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    font.pointSize: 13
+                    font.bold: true
+                    text: "Код подключения"
+                }
+
+                Row {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    Layout.bottomMargin: 6
+                    spacing: 10
+
+                    Repeater {
+                        model: quickConnect.pin.split("")
+
+                        Rectangle {
+                            width: 58
+                            height: 72
+                            radius: 14
+                            color: "#0B121C"
+                            border.width: 1
+                            border.color: "#27405C"
+
+                            Label {
+                                anchors.centerIn: parent
+                                text: modelData
+                                font.pointSize: 30
+                                font.bold: true
+                                color: "#4FA3E3"
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    opacity: 0.7
+                    font.pointSize: 10
+                    text: "Этот код нужно ввести на компьютере «" + quickConnect.hostName + "»: в BoxoLight, раздел «Этот компьютер». " +
+                          "Подключение начнётся сразу после подтверждения. Код нужен только в первый раз."
+                }
+
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 8
+                    spacing: 10
+
+                    BoxoButton {
+                        primary: false
+                        text: "Отмена"
+                        onClicked: quickConnect.cancel()
+                    }
+                }
+            }
+        }
+
+        // Fills the window of a connection, which has no lists
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: connectView.sessionMode && !connectView.pairing
+        }
+
+        // --- Favorites / recent ---
+        Row {
+            id: hostTabs
+            visible: !connectView.pairing && !connectView.sessionMode
+            spacing: 6
+
+            property int currentIndex: 1
+
+            Repeater {
+                model: ["Избранное", "Недавние"]
+
+                AbstractButton {
+                    id: tab
+                    text: modelData
+                    hoverEnabled: true
+                    implicitHeight: 36
+                    implicitWidth: tabLabel.implicitWidth + 32
+                    onClicked: hostTabs.currentIndex = index
+
+                    background: Rectangle {
+                        radius: 18
+                        color: hostTabs.currentIndex === index ? "#17304A" : (tab.hovered ? "#101C2B" : "transparent")
+                        border.width: 1
+                        border.color: hostTabs.currentIndex === index ? "#2C5278" : "transparent"
+                    }
+
+                    contentItem: Label {
+                        id: tabLabel
+                        text: tab.text
+                        font.pointSize: 10
+                        font.bold: hostTabs.currentIndex === index
+                        opacity: hostTabs.currentIndex === index ? 1.0 : 0.6
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: !connectView.pairing && !connectView.sessionMode
+
+            Label {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, 420)
+                visible: connectView.shownHosts.length === 0
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                opacity: 0.45
+                font.pointSize: 11
+                text: hostTabs.currentIndex === 0 ?
+                          "Здесь будут компьютеры, отмеченные звёздочкой на вкладке «Недавние»." :
+                          "Здесь появятся компьютеры, к которым вы подключались."
+            }
+
+            GridView {
+                id: hostGrid
+                anchors.fill: parent
+                anchors.leftMargin: -6
+                anchors.rightMargin: -6
+                clip: true
+                cellWidth: Math.floor(width / Math.max(1, Math.floor(width / 250)))
+                cellHeight: 96
+                model: connectView.shownHosts
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Item {
+                    width: hostGrid.cellWidth
+                    height: hostGrid.cellHeight
+
+                    Rectangle {
+                        id: tile
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        radius: 16
+                        color: tileArea.containsMouse ? "#17283B" : "#121E2D"
+                        border.width: 1
+                        border.color: tileArea.containsMouse ? "#4FA3E3" : "#1D2C40"
+                        opacity: connectView.busy ? 0.5 : 1.0
+
+                        MouseArea {
+                            id: tileArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+
+                            onClicked: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    tileMenu.popup()
+                                }
+                                else {
+                                    connectView.startConnection(modelData.address)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            id: tileIcon
+                            anchors.left: parent.left
+                            anchors.leftMargin: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 46
+                            height: 46
+                            radius: 13
+                            color: "#17304A"
+
+                            Image {
+                                anchors.centerIn: parent
+                                width: 26
+                                height: 26
+                                sourceSize.width: 52
+                                sourceSize.height: 52
+                                source: "qrc:/res/desktop_windows-48px.svg"
+                            }
+                        }
+
+                        Column {
+                            anchors.left: tileIcon.right
+                            anchors.leftMargin: 12
+                            anchors.right: starButton.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+
+                            Label {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                font.pointSize: 12
+                                font.bold: true
+                                text: modelData.title
+                            }
+
+                            Row {
+                                width: parent.width
+                                spacing: 6
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: modelData.online === 1 ? "#3DDC97" : (modelData.online === 2 ? "#5E7388" : "transparent")
+                                    border.width: modelData.online === 0 ? 1 : 0
+                                    border.color: "#5E7388"
+                                }
+
+                                Label {
+                                    width: parent.width - 14
+                                    elide: Text.ElideRight
+                                    opacity: 0.55
+                                    font.pointSize: 10
+                                    text: modelData.address + (modelData.online === 2 ? " · не в сети" : "")
+                                }
+                            }
+                        }
+
+                        ToolButton {
+                            id: starButton
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 40
+                            height: 40
+                            font.pointSize: 15
+                            text: modelData.favorite ? "\u2605" : "\u2606"
+                            Material.foreground: modelData.favorite ? "#FFC857" : Material.foreground
+                            opacity: modelData.favorite || tileArea.containsMouse || hovered ? 1.0 : 0.3
+
+                            ToolTip.delay: 800
+                            ToolTip.visible: hovered
+                            ToolTip.text: modelData.favorite ? "Убрать из избранного" : "В избранное"
+
+                            onClicked: quickConnect.setFavorite(modelData.address, !modelData.favorite)
+                        }
+
+                        Menu {
+                            id: tileMenu
+
+                            MenuItem {
+                                text: "Подключиться"
+                                onTriggered: connectView.startConnection(modelData.address)
+                            }
+                            MenuItem {
+                                text: modelData.favorite ? "Убрать из избранного" : "В избранное"
+                                onTriggered: quickConnect.setFavorite(modelData.address, !modelData.favorite)
+                            }
+                            MenuItem {
+                                text: "Переименовать"
+                                onTriggered: {
+                                    var address = modelData.address
+                                    renameDialog.ask("Название компьютера",
+                                                     "Адрес: " + address + ". Пустое поле вернёт имя, которым компьютер называет себя сам.",
+                                                     modelData.alias,
+                                                     function(text) { quickConnect.renameHost(address, text) })
+                                }
+                            }
+                            MenuItem {
+                                text: "Убрать из списка"
+                                onTriggered: quickConnect.removeHost(modelData.address)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

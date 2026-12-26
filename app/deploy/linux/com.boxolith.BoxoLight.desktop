@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BoxoLight
+GenericName=Remote Desktop
+Comment=Remote desktop: connect to another computer or let others connect to this one
+Comment[ru]=Удалённый рабочий стол: подключение к другому компьютеру и доступ к этому
+Exec=boxolight
+Icon=boxolight
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=com.boxolith.BoxoLight

@@ -1,0 +1,549 @@
+#include "quickconnect.h"
+#include "computermanager.h"
+#include "computerseeker.h"
+#include "settings/streamingpreferences.h"
+#include "streaming/session.h"
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSettings>
+#include <QCoreApplication>
+#include <QPointer>
+#include <QThreadPool>
+#include <QUrl>
+#include <QTcpSocket>
+#include "nvhttp.h"
+#include <QtDebug>
+
+#include <utility>
+
+#define SER_LASTADDRESS "boxolastaddress"
+#define SER_HOSTS "boxohosts"
+
+#define MAX_REMEMBERED_HOSTS 50
+
+#define COMPUTER_SEEK_TIMEOUT 15000
+#define APP_SEEK_TIMEOUT 15000
+
+QuickConnect::QuickConnect(QObject* parent)
+    : QObject(parent),
+      m_State(Idle),
+      m_Seeker(nullptr),
+      m_PollingStarted(false)
+{
+    m_Timeout.setSingleShot(true);
+    connect(&m_Timeout, &QTimer::timeout, this, &QuickConnect::onTimeout);
+    loadHosts();
+}
+
+void QuickConnect::loadHosts()
+{
+    m_Hosts.clear();
+
+    QSettings settings;
+    settings.sync();
+    m_LoadedHosts = settings.value(SER_HOSTS).toByteArray();
+    const QJsonArray array = QJsonDocument::fromJson(m_LoadedHosts).array();
+    for (const QJsonValue& value : array) {
+        QVariantMap host = value.toObject().toVariantMap();
+        if (!host.value("address").toString().isEmpty()) {
+            m_Hosts.append(host);
+        }
+    }
+}
+
+void QuickConnect::saveHosts()
+{
+    m_LoadedHosts = QJsonDocument(QJsonArray::fromVariantList(m_Hosts)).toJson(QJsonDocument::Compact);
+    QSettings settings;
+    settings.setValue(SER_HOSTS, m_LoadedHosts);
+    settings.sync();
+    emit hostsChanged();
+}
+
+QVariantList QuickConnect::hosts() const
+{
+    QVariantList result;
+    for (const QVariant& value : m_Hosts) {
+        QVariantMap host = value.toMap();
+        QString alias = host.value("alias").toString();
+        host["alias"] = alias;
+        host["title"] = alias.isEmpty() ? host.value("name").toString() : alias;
+        host["online"] = m_Online.value(host.value("address").toString(), 0);
+        result.append(host);
+    }
+    return result;
+}
+
+void QuickConnect::renameHost(QString address, QString alias)
+{
+    loadHosts();
+    for (int i = 0; i < m_Hosts.size(); i++) {
+        QVariantMap host = m_Hosts[i].toMap();
+        if (host.value("address").toString() == address) {
+            host["alias"] = alias.trimmed();
+            m_Hosts[i] = host;
+            saveHosts();
+            return;
+        }
+    }
+}
+
+void QuickConnect::refreshHosts()
+{
+    QSettings settings;
+    settings.sync();
+    if (settings.value(SER_HOSTS).toByteArray() != m_LoadedHosts) {
+        loadHosts();
+        emit hostsChanged();
+    }
+
+    for (const QVariant& value : std::as_const(m_Hosts)) {
+        QString address = value.toMap().value("address").toString();
+        QUrl url("boxolight://" + address);
+        if (url.host().isEmpty()) {
+            continue;
+        }
+
+        // Whoever accepts connections on the port of the host is good enough
+        QTcpSocket* socket = new QTcpSocket(this);
+        QTimer* timer = new QTimer(socket);
+        timer->setSingleShot(true);
+
+        auto done = [this, socket, address](bool online) {
+            int state = online ? 1 : 2;
+            if (m_Online.value(address, 0) != state) {
+                m_Online[address] = state;
+                emit hostsChanged();
+            }
+            socket->disconnect(this);
+            socket->abort();
+            socket->deleteLater();
+        };
+
+        connect(socket, &QTcpSocket::connected, this, [done]() { done(true); });
+        connect(socket, &QTcpSocket::errorOccurred, this, [done](QAbstractSocket::SocketError) { done(false); });
+        connect(timer, &QTimer::timeout, this, [done]() { done(false); });
+        timer->start(2500);
+        socket->connectToHost(url.host(), url.port(47989));
+    }
+}
+
+void QuickConnect::rememberHost(QString address, QString name)
+{
+    // The main window may have renamed or starred hosts meanwhile
+    loadHosts();
+
+    QVariantMap host;
+    host["favorite"] = false;
+
+    for (int i = 0; i < m_Hosts.size(); i++) {
+        if (m_Hosts[i].toMap().value("address").toString().compare(address, Qt::CaseInsensitive) == 0) {
+            host = m_Hosts.takeAt(i).toMap();
+            break;
+        }
+    }
+
+    host["address"] = address;
+    host["name"] = name.isEmpty() ? address : name;
+    host["lastUsed"] = QDateTime::currentMSecsSinceEpoch();
+
+    // Most recent first
+    m_Hosts.prepend(host);
+
+    // Forget the oldest hosts that aren't favorites
+    for (int i = m_Hosts.size() - 1; i >= 0 && m_Hosts.size() > MAX_REMEMBERED_HOSTS; i--) {
+        if (!m_Hosts[i].toMap().value("favorite").toBool()) {
+            m_Hosts.removeAt(i);
+        }
+    }
+
+    saveHosts();
+}
+
+void QuickConnect::setFavorite(QString address, bool favorite)
+{
+    loadHosts();
+    for (int i = 0; i < m_Hosts.size(); i++) {
+        QVariantMap host = m_Hosts[i].toMap();
+        if (host.value("address").toString() == address) {
+            host["favorite"] = favorite;
+            m_Hosts[i] = host;
+            saveHosts();
+            return;
+        }
+    }
+}
+
+void QuickConnect::removeHost(QString address)
+{
+    loadHosts();
+    for (int i = 0; i < m_Hosts.size(); i++) {
+        if (m_Hosts[i].toMap().value("address").toString() == address) {
+            m_Hosts.removeAt(i);
+            saveHosts();
+            return;
+        }
+    }
+}
+
+QString QuickConnect::lastAddress() const
+{
+    return QSettings().value(SER_LASTADDRESS).toString();
+}
+
+void QuickConnect::setState(State state)
+{
+    m_State = state;
+    qInfo() << "QuickConnect:" << state << m_HostName << m_ErrorText << (state == Pairing ? m_Pin : QString());
+    emit stateChanged();
+}
+
+void QuickConnect::stopSeeking()
+{
+    if (m_Seeker != nullptr) {
+        m_Seeker->disconnect(this);
+        m_Seeker->deleteLater();
+        m_Seeker = nullptr;
+    }
+}
+
+void QuickConnect::stopAppPolling()
+{
+    if (m_PollingStarted) {
+        m_PollingStarted = false;
+        if (m_Manager) {
+            m_Manager->stopPollingAsync();
+        }
+    }
+}
+
+void QuickConnect::fail(QString text)
+{
+    bool wasSeeking = m_State == Connecting;
+
+    m_Timeout.stop();
+    stopSeeking();
+    stopAppPolling();
+
+    if (wasSeeking && m_Manager) {
+        // The seeker started polling and will not stop it on its own now
+        m_Manager->stopPollingAsync();
+    }
+
+    m_Computer.reset();
+    m_ErrorText = text;
+    setState(Failed);
+}
+
+void QuickConnect::cancel()
+{
+    if (m_State == Idle) {
+        return;
+    }
+
+    bool wasSeeking = m_State == Connecting;
+
+    m_Timeout.stop();
+    stopSeeking();
+    stopAppPolling();
+
+    if (wasSeeking && m_Manager) {
+        m_Manager->stopPollingAsync();
+    }
+
+    m_Computer.reset();
+    m_ErrorText.clear();
+    m_Pin.clear();
+    setState(Idle);
+}
+
+void QuickConnect::connectTo(ComputerManager* manager, QString address)
+{
+    address = address.trimmed();
+    if (manager == nullptr || address.isEmpty() || (m_State != Idle && m_State != Failed)) {
+        return;
+    }
+
+    if (m_Manager != manager) {
+        m_Manager = manager;
+        connect(manager, &ComputerManager::computerStateChanged,
+                this, &QuickConnect::onComputerUpdated);
+        connect(manager, &ComputerManager::computerAddCompleted,
+                this, &QuickConnect::onComputerAddCompleted);
+        connect(manager, &ComputerManager::pairingCompleted,
+                this, &QuickConnect::onPairingCompleted);
+    }
+
+    QSettings().setValue(SER_LASTADDRESS, address);
+
+    m_Address = address;
+    m_HostName = address;
+    m_HostAddress = address;
+    m_ErrorText.clear();
+    m_Pin.clear();
+    m_Computer.reset();
+    setState(Connecting);
+
+    startSeeking();
+    probeKnownHost();
+}
+
+void QuickConnect::startSeeking()
+{
+    // The seeker adds the host if we don't know it yet (and wakes it if we do)
+    m_Seeker = new ComputerSeeker(m_Manager, m_Address, this);
+    connect(m_Seeker, &ComputerSeeker::computerFound, this, &QuickConnect::onComputerFound);
+    connect(m_Seeker, &ComputerSeeker::errorTimeout, this, &QuickConnect::onTimeout);
+    m_Seeker->start(COMPUTER_SEEK_TIMEOUT);
+}
+
+// An address we have connected to before may belong to a different host now:
+// Sunshine was reinstalled there, or BoxoLight started its own Sunshine in
+// place of the one that ran as a service. The host we remember never answers
+// then, because whoever answers has another identity. Ask the address who it
+// is, and if it's somebody new, forget the old host and start from scratch.
+void QuickConnect::probeKnownHost()
+{
+    QUrl url = QUrl::fromUserInput("moonlight://" + m_Address);
+    if (!url.isValid() || url.host().isEmpty()) {
+        return;
+    }
+    NvAddress target(url.host(), url.port(DEFAULT_HTTP_PORT));
+
+    QString knownUuid;
+    const auto computers = m_Manager->getComputers();
+    for (const QSharedPointer<NvComputer>& computer : computers) {
+        const auto addresses = computer->uniqueAddresses();
+        for (const NvAddress& known : addresses) {
+            if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0) {
+                QReadLocker lock(&computer->lock);
+                knownUuid = computer->uuid;
+            }
+        }
+    }
+    if (knownUuid.isEmpty()) {
+        return;
+    }
+
+    QPointer<QuickConnect> self(this);
+    QString address = m_Address;
+    QThreadPool::globalInstance()->start([self, address, target, knownUuid]() {
+        QString answeredUuid;
+        try {
+            NvHTTP http(target, 0, QSslCertificate(), false);
+            answeredUuid = NvHTTP::getXmlString(http.getServerInfo(NvHTTP::NVLL_NONE), "uniqueid");
+        } catch (...) {
+            // Nobody there. The regular flow reports that.
+        }
+
+        QMetaObject::invokeMethod(qApp, [self, address, knownUuid, answeredUuid]() {
+            if (self.isNull() || self->m_State != Connecting || self->m_Address != address ||
+                    self->m_Manager.isNull() || answeredUuid.isEmpty() ||
+                    answeredUuid.compare(knownUuid, Qt::CaseInsensitive) == 0) {
+                return;
+            }
+
+            qInfo() << "QuickConnect: another host answers at" << address << "- forgetting the old one";
+
+            self->stopSeeking();
+            const auto computers = self->m_Manager->getComputers();
+            for (const QSharedPointer<NvComputer>& computer : computers) {
+                if (computer->uuid.compare(knownUuid, Qt::CaseInsensitive) == 0) {
+                    self->m_Manager->deleteHost(computer);
+                }
+            }
+            self->startSeeking();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void QuickConnect::onComputerAddCompleted(QVariant success, QVariant detectedPortBlocking)
+{
+    if (m_State != Connecting || success.toBool()) {
+        return;
+    }
+
+    QString text = tr("Не удалось подключиться к %1.").arg(m_Address) + "\n" +
+                   tr("Проверьте адрес и убедитесь, что на том компьютере в BoxoLight включён «Этот компьютер».");
+    if (detectedPortBlocking.toBool()) {
+        text += "\n" + tr("Похоже, ваша сеть блокирует нужные порты.");
+    }
+    fail(text);
+}
+
+void QuickConnect::onComputerFound(QSharedPointer<NvComputer> computer)
+{
+    if (m_State != Connecting) {
+        return;
+    }
+
+    // The seeker has already stopped its polling
+    stopSeeking();
+
+    m_Computer = computer;
+
+    NvComputer::PairState pairState;
+    {
+        QReadLocker lock(&computer->lock);
+        m_HostName = computer->name;
+        m_HostAddress = computer->activeAddress.address();
+        pairState = computer->pairState;
+    }
+
+    if (pairState == NvComputer::PS_PAIRED) {
+        beginLaunch();
+    }
+    else {
+        beginPairing();
+    }
+}
+
+void QuickConnect::beginPairing()
+{
+    if (m_PendingPairComputer == m_Computer && !m_PendingPairPin.isEmpty()) {
+        // The host is still waiting for the PIN of the attempt we started earlier
+        m_Pin = m_PendingPairPin;
+        setState(Pairing);
+        return;
+    }
+
+    m_Pin = m_Manager->generatePinString();
+    m_PendingPairComputer = m_Computer;
+    m_PendingPairPin = m_Pin;
+    m_PairingTimer.start();
+    setState(Pairing);
+    m_Manager->pairHost(m_Computer, m_Pin);
+}
+
+void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QString error)
+{
+    bool rejectedImmediately = false;
+    if (computer == m_PendingPairComputer) {
+        rejectedImmediately = m_PairingTimer.elapsed() < 5000;
+        m_PendingPairComputer.reset();
+        m_PendingPairPin.clear();
+    }
+
+    if (m_State != Pairing || computer != m_Computer) {
+        // This attempt was cancelled. If it went through anyway,
+        // the next connection simply won't need a PIN.
+        return;
+    }
+
+    m_Pin.clear();
+
+    if (!error.isEmpty()) {
+        if (rejectedImmediately) {
+            // Sunshine answers like this while a request from an earlier attempt
+            // (for example from before the app was closed) is still waiting for its PIN.
+            error = tr("Тот компьютер отклонил запрос на подключение.") + "\n" +
+                    tr("Скорее всего, на компьютере осталась заявка от прошлой попытки. "
+                       "Подождите несколько минут или выключите и включите там «Этот компьютер», затем подключитесь снова.");
+        }
+        fail(error);
+        return;
+    }
+
+    beginLaunch();
+}
+
+void QuickConnect::beginLaunch()
+{
+    setState(Starting);
+
+    if (!tryLaunch()) {
+        // The app list is fetched by the polling thread once we are paired
+        m_Manager->startPolling();
+        m_PollingStarted = true;
+        m_Timeout.start(APP_SEEK_TIMEOUT);
+    }
+}
+
+void QuickConnect::onComputerUpdated(QSharedPointer<NvComputer> computer)
+{
+    if (m_State == Starting && computer == m_Computer) {
+        tryLaunch();
+    }
+}
+
+bool QuickConnect::tryLaunch()
+{
+    NvApp app;
+    bool isResume = false;
+
+    {
+        QReadLocker lock(&m_Computer->lock);
+
+        if (m_Computer->pairState != NvComputer::PS_PAIRED || m_Computer->appList.isEmpty()) {
+            return false;
+        }
+
+        if (m_Computer->currentGameId != 0) {
+            // Something is already running on the host, so pick it up
+            // where it was left instead of asking questions.
+            for (const NvApp& candidate : std::as_const(m_Computer->appList)) {
+                if (candidate.id == m_Computer->currentGameId) {
+                    app = candidate;
+                    isResume = true;
+                    break;
+                }
+            }
+
+            if (!isResume) {
+                return false;
+            }
+        }
+        else {
+            // Prefer the plain desktop
+            for (const NvApp& candidate : std::as_const(m_Computer->appList)) {
+                QString name = candidate.name.toLower();
+                if (name == "desktop" || name == "рабочий стол") {
+                    app = candidate;
+                    break;
+                }
+            }
+
+            if (!app.isInitialized()) {
+                for (const NvApp& candidate : std::as_const(m_Computer->appList)) {
+                    if (candidate.name.contains("desktop", Qt::CaseInsensitive)) {
+                        app = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (!app.isInitialized()) {
+                app = m_Computer->appList.first();
+            }
+        }
+    }
+
+    m_Timeout.stop();
+    stopAppPolling();
+
+    QSharedPointer<NvComputer> computer = m_Computer;
+    m_Computer.reset();
+    rememberHost(m_Address, m_HostName);
+    setState(Idle);
+
+    Session* session = new Session(computer, app, StreamingPreferences::get());
+    emit sessionCreated(app.name, session, isResume);
+    return true;
+}
+
+void QuickConnect::onTimeout()
+{
+    if (m_State == Connecting) {
+        // The seeker already stopped polling when it timed out
+        stopSeeking();
+        m_ErrorText = tr("Компьютер %1 не отвечает.").arg(m_Address) + "\n" +
+                      tr("Проверьте адрес и убедитесь, что на том компьютере в BoxoLight включён «Этот компьютер».");
+        setState(Failed);
+    }
+    else if (m_State == Starting) {
+        fail(tr("Не удалось получить список приложений с %1.").arg(m_HostName));
+    }
+}
