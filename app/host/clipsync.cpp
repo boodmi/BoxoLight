@@ -1433,6 +1433,11 @@ void ClipLink::guestSend(quint64 id, QJsonObject message, bool close)
                               Q_ARG(quint64, id), Q_ARG(QJsonObject, message), Q_ARG(bool, close));
 }
 
+void ClipLink::dropPeer()
+{
+    QMetaObject::invokeMethod(m_Worker, "dropPeer", Qt::QueuedConnection);
+}
+
 void ClipLink::setShareClipboard(bool share)
 {
     m_ShareClipboard = share;

@@ -466,6 +466,7 @@ private:
         bool trusted = false;
         bool granted = false;
         bool waiting = false;       // the user is being asked
+        bool knowsUs = false;       // paired in the engine, and has kept our certificate
         QString code;               // what the user may tell the one who asks
         QJsonObject device;
         QJsonObject general;
@@ -496,6 +497,51 @@ private:
         quint64 id = guest.id;
         // The guest is removed when the connection is (onGuestClosed)
         send(id, message, true);
+    }
+
+    // The engine's own switch of a paired device: one that is off is refused
+    // by the engine itself, and switching it off ends its session there.
+    // A device is paired once and stays off except while its session lasts.
+    static bool deviceEnabled(const QJsonValue& device)
+    {
+        QJsonValue enabled = device["enabled"];
+        return !((enabled.isBool() && !enabled.toBool()) || enabled.toString() == "false");
+    }
+
+    QNetworkReply* setEnabled(const QJsonValue& device, bool enabled)
+    {
+        QJsonObject body;
+        body["uuid"] = device["uuid"].toString();
+        body["name"] = device["name"].toString();
+        body["enabled"] = enabled;
+        return api("POST", "/api/clients/update", body);
+    }
+
+    // Returns the request (the last one), or null when the device isn't paired
+    QNetworkReply* enableCertificate(const QByteArray& certPem, bool enabled)
+    {
+        QNetworkReply* reply = nullptr;
+        QSslCertificate certificate(certPem);
+        const QJsonArray devices = pairedDevices();
+        for (const QJsonValue& value : devices) {
+            if (QSslCertificate(value["cert"].toString().toUtf8()) == certificate &&
+                    (deviceEnabled(value) != enabled || enabled)) {
+                reply = setEnabled(value, enabled);
+            }
+        }
+        return reply;
+    }
+
+    bool certificatePaired(const QByteArray& certPem) const
+    {
+        QSslCertificate certificate(certPem);
+        const QJsonArray devices = pairedDevices();
+        for (const QJsonValue& value : devices) {
+            if (QSslCertificate(value["cert"].toString().toUtf8()) == certificate) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void unpairCertificate(const QByteArray& certPem)
@@ -532,7 +578,7 @@ private:
 
         qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_Expected[guest.address] = now + 30000;
-        m_Awaiting[guest.fingerprint] = { guest.certPem, now + 120000 };
+        m_Awaiting[guest.fingerprint] = { guest.certPem, now + 60000 };
 
         QString fingerprint = guest.fingerprint, name = guest.name, user = guest.user, address = guest.address;
         HostSecurity::modify([&](QJsonObject& store) {
@@ -553,7 +599,18 @@ private:
 
         QJsonObject message;
         message["t"] = "granted";
-        send(guest.id, message);
+        // Paired before: the engine only has to be told to let it in again.
+        // Otherwise the device pairs now, and sends the number for it here.
+        QNetworkReply* reply = guest.knowsUs ? enableCertificate(guest.certPem, true) : nullptr;
+        message["pair"] = reply == nullptr;
+        if (reply == nullptr) {
+            send(guest.id, message);
+            return;
+        }
+        quint64 id = guest.id;
+        connect(reply, &QNetworkReply::finished, this, [this, id, message]() {
+            send(id, message);
+        });
     }
 
     void onGuestMessage(quint64 id, QJsonObject message, QByteArray certPem, QString address)
@@ -598,8 +655,24 @@ private:
             guest.device = store["devices"].toObject()[guest.fingerprint].toObject();
             guest.trusted = guest.device["trusted"].toBool();
 
-            // What is left of its previous session in the engine
-            unpairCertificate(certPem);
+            // What is left of its previous session in the engine. A device
+            // that has lost our certificate (or is older than this scheme)
+            // pairs anew, the others are only switched off until let in.
+            guest.knowsUs = message["v"].toInt() >= 2 && message["paired"].toBool() && certificatePaired(certPem);
+            bool justLetIn = m_Awaiting.contains(guest.fingerprint) &&
+                    m_Awaiting[guest.fingerprint].second > guest.created;
+            if (!guest.knowsUs) {
+                unpairCertificate(certPem);
+            }
+            else if (!justLetIn) {
+                enableCertificate(certPem, false);
+            }
+            if (justLetIn) {
+                // Its other window asks: the one that shows the desktop
+                m_Guests[id] = guest;
+                grant(m_Guests[id], "let in a moment ago");
+                return;
+            }
 
             QString policy = guest.device["policy"].toString("general");
             bool lockedOut = tooManyWrong(address);
@@ -907,7 +980,7 @@ private:
         m_Awaiting.remove(fingerprint);
         if (m_SessionFingerprint != fingerprint && !m_SessionCert.isEmpty()) {
             // Somebody else has taken over
-            unpairCertificate(m_SessionCert);
+            enableCertificate(m_SessionCert, false);
         }
         if (m_SessionFingerprint != fingerprint || m_SessionSince == 0) {
             m_SessionSince = QDateTime::currentMSecsSinceEpoch();
@@ -962,14 +1035,18 @@ private:
             store["migrated"] = true;
         });
         for (const QJsonValue& value : devices) {
-            unpair(value["uuid"].toString());
+            setEnabled(value, false);
         }
     }
 
     void endSession()
     {
         if (!m_SessionCert.isEmpty()) {
-            unpairCertificate(m_SessionCert);
+            enableCertificate(m_SessionCert, false);
+            if (m_Clip != nullptr) {
+                // The clipboard and the files go with the picture
+                m_Clip->dropPeer();
+            }
         }
         m_SessionCert.clear();
         m_SessionFingerprint.clear();
@@ -980,6 +1057,16 @@ private:
 
     // The settings of who may come in have changed, and nobody is connected:
     // whatever access is still held in the engine goes
+    // The button "disconnect" of the security page
+    void kick()
+    {
+        if (!m_SessionCert.isEmpty()) {
+            qInfo() << "Session of" << m_SessionInfo["name"].toString() << "ended from here";
+            m_SessionUp = false;
+            endSession();
+        }
+    }
+
     void revokeAll()
     {
         if (m_SessionUp) {
@@ -987,14 +1074,13 @@ private:
         }
         qInfo() << "Security settings changed: taking all access in the engine away";
         endSession();
-        for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ++it) {
-            unpairCertificate(it->first);
-        }
         m_Awaiting.clear();
         m_Expected.clear();
         const QJsonArray devices = pairedDevices();
         for (const QJsonValue& value : devices) {
-            unpair(value["uuid"].toString());
+            if (deviceEnabled(value)) {
+                setEnabled(value, false);
+            }
         }
     }
 
@@ -1017,7 +1103,7 @@ private:
         // Let in, paired, and never showed up
         for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ) {
             if (now > it->second) {
-                unpairCertificate(it->first);
+                enableCertificate(it->first, false);
                 it = m_Awaiting.erase(it);
             }
             else {
@@ -1034,16 +1120,16 @@ private:
             endSession();
         }
 
-        // Nobody stays paired in the engine without a reason we know of. This
+        // Nobody stays switched on in the engine without a reason we know of. This
         // also catches what a failed request to the engine has left behind.
         if (m_Clean && m_Mode == "managed") {
             const QJsonArray devices = pairedDevices();
             for (const QJsonValue& value : devices) {
                 QSslCertificate certificate(value["cert"].toString().toUtf8());
                 QString fingerprint = HostSecurity::fingerprint(certificate);
-                if (fingerprint != m_SessionFingerprint && !m_Awaiting.contains(fingerprint)) {
-                    qInfo() << "Taking the access of" << value["name"].toString() << "away: no session of it";
-                    unpair(value["uuid"].toString());
+                if (deviceEnabled(value) && fingerprint != m_SessionFingerprint && !m_Awaiting.contains(fingerprint)) {
+                    qInfo() << "Switching" << value["name"].toString() << "off in the engine: no session of it";
+                    setEnabled(value, false);
                 }
             }
         }
@@ -1121,6 +1207,11 @@ private:
                     socket->write("ok\n");
                     socket->flush();
                 }
+                else if (command == "kick") {
+                    kick();
+                    socket->write("ok\n");
+                    socket->flush();
+                }
                 else if (command == "revoke") {
                     revokeAll();
                     socket->write("ok\n");
@@ -1147,7 +1238,7 @@ private:
         }
     }
 
-    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000, SESSION_END_MS = 2500 };
+    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000, SESSION_END_MS = 4000 };
     qint64 m_ReconnectUntil = 0;
 
     QHash<quint64, Guest> m_Guests;

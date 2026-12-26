@@ -626,3 +626,9 @@ bool HostManager::forgetDevice(QString fingerprint)
         entry = QJsonObject();
     });
 }
+
+void HostManager::disconnectSession()
+{
+    HostConfig::agentCommand("kick", 1000);
+    QTimer::singleShot(400, this, &HostManager::refresh);
+}

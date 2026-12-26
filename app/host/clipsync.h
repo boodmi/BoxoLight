@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDebug>
+
 #include <QObject>
 #include <QHash>
 #include <functional>
@@ -92,6 +94,8 @@ public slots:
 
     // Answer a device that asks to be let in (see guestMessage)
     void guestSend(quint64 id, QJsonObject message, bool close);
+    // Host side: the session is over for the device that holds the link
+    void dropPeer() { qInfo() << "Clipboard: closing the link"; dropSocket(); }
 
     // Client side: whether what is copied is shared at all
     void setShareClipboard(bool share) { m_ShareClipboard = share; }
@@ -236,6 +240,7 @@ public:
     void finishForget(quint64 id);
     // Server side: answer to guestMessage()
     void guestSend(quint64 id, QJsonObject message, bool close = false);
+    void dropPeer();
     // Client side: keep the connection (the host tells the session by it)
     // but don't share what is copied
     void setShareClipboard(bool share);

@@ -17,7 +17,7 @@ AuthClient::~AuthClient()
 {
 }
 
-void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray keyPem)
+void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray keyPem, bool knowsHost)
 {
     QSslCertificate certificate(certPem);
     m_OwnFingerprint = HostSecurity::fingerprint(certificate).toLatin1();
@@ -35,10 +35,11 @@ void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray ke
     connect(m_Socket, &QSslSocket::sslErrors, this, [this](const QList<QSslError>&) {
         m_Socket->ignoreSslErrors();
     });
-    connect(m_Socket, &QSslSocket::encrypted, this, [this]() {
+    connect(m_Socket, &QSslSocket::encrypted, this, [this, knowsHost]() {
         QJsonObject hello;
         hello["t"] = "auth";
-        hello["v"] = 1;
+        hello["v"] = 2;
+        hello["paired"] = knowsHost;
         hello["name"] = QSysInfo::machineHostName();
         QString user = qEnvironmentVariable("USER");
         if (user.isEmpty()) {
@@ -139,7 +140,8 @@ void AuthClient::onFrame(const QJsonObject& message)
         m_Answered = true;
         m_Granted = true;
         m_Pake.reset();
-        emit granted();
+        // A host older than this scheme always wants the pairing
+        emit granted(message["pair"].toBool(true));
     }
     else if (type == "denied") {
         m_Answered = true;

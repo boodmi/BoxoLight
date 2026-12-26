@@ -168,6 +168,15 @@ Item {
                             }
                         }
                     }
+
+                    BoxoButton {
+                        primary: false
+                        danger: true
+                        implicitHeight: 36
+                        font.pointSize: 10
+                        text: "Отключить"
+                        onClicked: hostManager.disconnectSession()
+                    }
                 }
             }
         }

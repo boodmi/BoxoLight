@@ -540,8 +540,17 @@ void QuickConnect::beginPairing()
             emit stateChanged();
         }
     });
-    connect(m_Auth, &AuthClient::granted, this, [this]() {
-        if ((m_State == Connecting || m_State == Authorizing) && m_Computer) {
+    connect(m_Auth, &AuthClient::granted, this, [this](bool needsPairing) {
+        if ((m_State == Connecting || m_State == Authorizing) && m_Computer && !needsPairing) {
+            // The engine there knows us and has just been told to let us in
+            dropAuth();
+            {
+                QWriteLocker lock(&m_Computer->lock);
+                m_Computer->pairState = NvComputer::PS_PAIRED;
+            }
+            beginLaunch();
+        }
+        else if ((m_State == Connecting || m_State == Authorizing) && m_Computer) {
             // The engine's own pairing still has to happen, but its number
             // goes to the host by itself
             m_SilentPairing = true;
@@ -580,8 +589,13 @@ void QuickConnect::beginPairing()
         fail(text);
     });
 
+    bool knowsHost;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        knowsHost = !m_Computer->serverCert.isNull();
+    }
     m_Auth->start(address.address(), HostConfig::clipPortForHttpPort(address.port()),
-                  IdentityManager::get()->getCertificate(), IdentityManager::get()->getPrivateKey());
+                  IdentityManager::get()->getCertificate(), IdentityManager::get()->getPrivateKey(), knowsHost);
 }
 
 void QuickConnect::legacyPairing()

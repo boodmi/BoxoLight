@@ -23,7 +23,8 @@ public:
     explicit AuthClient(QObject* parent = nullptr);
     ~AuthClient();
 
-    void start(QString host, int port, QByteArray certPem, QByteArray keyPem);
+    // knowsHost: we have kept the certificate of this host from a pairing
+    void start(QString host, int port, QByteArray certPem, QByteArray keyPem, bool knowsHost);
 
     // What can be typed here: "code", "password", "totp"
     QStringList kinds() const { return m_Kinds; }
@@ -39,7 +40,8 @@ signals:
     // No BoxoLight there (or one that doesn't manage its engine): the old way
     void legacy();
     void challenged();
-    void granted();
+    // needsPairing: the engine there doesn't know us (yet, or anymore)
+    void granted(bool needsPairing);
     void denied(QString reason);
     void wrong(QString kind);
 

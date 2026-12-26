@@ -104,6 +104,8 @@ public:
     Q_INVOKABLE bool setTrusted(QString fingerprint, bool trusted);
     Q_INVOKABLE bool setPolicy(QString fingerprint, QString policy);
     Q_INVOKABLE bool forgetDevice(QString fingerprint);
+    // Ends the session of whoever is connected
+    Q_INVOKABLE void disconnectSession();
 
 signals:
     void changed();
