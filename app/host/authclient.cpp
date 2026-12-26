@@ -2,6 +2,7 @@
 #include "hostsecurity.h"
 
 #include <QJsonDocument>
+#include <QSettings>
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QSslSocket>
@@ -41,7 +42,11 @@ void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray ke
         hello["v"] = 2;
         hello["paired"] = knowsHost;
         hello["name"] = QSysInfo::machineHostName();
-        QString user = qEnvironmentVariable("USER");
+        // The name the user gave themselves in the settings, or the system account's
+        QString user = QSettings().value("loginname").toString().simplified().left(40);
+        if (user.isEmpty()) {
+            user = qEnvironmentVariable("USER");
+        }
         if (user.isEmpty()) {
             user = qEnvironmentVariable("USERNAME");
         }

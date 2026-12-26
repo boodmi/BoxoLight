@@ -136,6 +136,7 @@ void StreamingPreferences::reload()
     unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
     autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
     // Before there were presets: "by itself" was the balance, anything else the user's own
+    loginName = settings.value("loginname").toString();
     qualityPreset = qBound(0, settings.value("qualitypreset", autoAdjustBitrate ? 1 : 3).toInt(), 3);
     enableVsync = settings.value(SER_VSYNC, true).toBool();
     gameOptimizations = settings.value(SER_GAMEOPTS, true).toBool();
@@ -346,6 +347,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_UNLOCK_BITRATE, unlockBitrate);
     settings.setValue(SER_AUTOADJUSTBITRATE, autoAdjustBitrate);
     settings.setValue("qualitypreset", qualityPreset);
+    settings.setValue("loginname", loginName.simplified().left(40));
     settings.setValue(SER_VSYNC, enableVsync);
     settings.setValue(SER_GAMEOPTS, gameOptimizations);
     settings.setValue(SER_HOSTAUDIO, playAudioOnHost);

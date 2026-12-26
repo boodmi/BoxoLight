@@ -126,6 +126,8 @@ public:
     Q_PROPERTY(bool autoAdjustBitrate MEMBER autoAdjustBitrate NOTIFY autoAdjustBitrateChanged)
     // BoxoLight: 0 performance, 1 balance, 2 quality, 3 the bitrate the user has set
     Q_PROPERTY(int qualityPreset MEMBER qualityPreset NOTIFY qualityPresetChanged)
+    // BoxoLight: how the user is called on the computers they connect to (empty: the name of the system account)
+    Q_PROPERTY(QString loginName MEMBER loginName NOTIFY loginNameChanged)
     Q_PROPERTY(bool enableVsync MEMBER enableVsync NOTIFY enableVsyncChanged)
     Q_PROPERTY(bool gameOptimizations MEMBER gameOptimizations NOTIFY gameOptimizationsChanged)
     Q_PROPERTY(bool playAudioOnHost MEMBER playAudioOnHost NOTIFY playAudioOnHostChanged)
@@ -175,6 +177,7 @@ public:
     bool unlockBitrate;
     bool autoAdjustBitrate;
     int qualityPreset;
+    QString loginName;
     bool enableVsync;
     bool gameOptimizations;
     bool playAudioOnHost;
@@ -223,6 +226,7 @@ signals:
     void unlockBitrateChanged();
     void autoAdjustBitrateChanged();
     void qualityPresetChanged();
+    void loginNameChanged();
     void enableVsyncChanged();
     void gameOptimizationsChanged();
     void playAudioOnHostChanged();

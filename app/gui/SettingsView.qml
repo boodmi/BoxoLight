@@ -1370,6 +1370,32 @@ Flickable {
                 anchors.fill: parent
                 spacing: 5
 
+                Label {
+                    width: parent.width
+                    text: "Ваше имя"
+                    font.pointSize: 11
+                }
+
+                TextField {
+                    id: loginField
+                    width: Math.min(parent.width, 320)
+                    maximumLength: 40
+                    selectByMouse: true
+                    placeholderText: SystemProperties.userName
+                    text: StreamingPreferences.loginName
+                    onTextEdited: StreamingPreferences.loginName = text.trim()
+                }
+
+                Label {
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    font.pointSize: 9
+                    opacity: 0.7
+                    bottomPadding: 8
+                    text: "Так вы будете подписаны в запросе на подключение на другом компьютере. " +
+                          "Если оставить пустым, подставится имя пользователя системы."
+                }
+
                 CheckBox {
                     id: showBubbleCheck
                     hoverEnabled: true

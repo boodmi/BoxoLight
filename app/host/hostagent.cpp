@@ -1011,6 +1011,7 @@ private:
         m_SessionInfo["trusted"] = device["trusted"].toBool();
         m_SessionInfo["since"] = (double)m_SessionSince;
         qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is on";
+        updateTrayLabel();
     }
 
     void onLinkChanged(bool up)
@@ -1018,6 +1019,7 @@ private:
         if (!up && m_SessionUp) {
             m_SessionUp = false;
             m_SessionDown = QDateTime::currentMSecsSinceEpoch();
+            updateTrayLabel();
             QTimer::singleShot(SESSION_END_MS + 100, this, [this]() { housekeeping(); });
         }
     }
@@ -1072,6 +1074,23 @@ private:
 
     // The settings of who may come in have changed, and nobody is connected:
     // whatever access is still held in the engine goes
+    // Who is connected, next to the logo in the tray
+    void updateTrayLabel()
+    {
+        QString who;
+        if (m_SessionUp) {
+            who = m_SessionInfo["user"].toString();
+            if (who.isEmpty()) {
+                who = m_SessionInfo["name"].toString();
+            }
+        }
+        if (who.isEmpty()) {
+            // For the tests: as if somebody of that name were connected
+            who = qEnvironmentVariable("BOXOLIGHT_TRAY_LABEL");
+        }
+        m_Tray.setLabel(who);
+    }
+
     // The button "disconnect" of the security page
     void kick()
     {
@@ -1108,6 +1127,7 @@ private:
     void housekeeping()
     {
         qint64 now = QDateTime::currentMSecsSinceEpoch();
+        updateTrayLabel();
 
         // Nobody answered the question
         QList<quint64> expired;

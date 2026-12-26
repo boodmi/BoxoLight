@@ -87,6 +87,11 @@ SystemProperties::SystemProperties()
     isWow64 = false;
 #endif
 
+    userName = qEnvironmentVariable("USER");
+    if (userName.isEmpty()) {
+        userName = qEnvironmentVariable("USERNAME");
+    }
+
     if (nativeArch == "i386") {
         friendlyNativeArchName = "x86";
     }

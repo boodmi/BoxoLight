@@ -33,6 +33,11 @@ public:
     void hide();
     bool isShown() const { return m_Tray != nullptr; }
 
+    // Who is connected, written next to the logo in one pill (Linux: the top
+    // panel shows wide icons). Empty: the logo alone. Elsewhere it only
+    // changes the tooltip.
+    void setLabel(const QString& label);
+
     // A notification next to the icon (nothing happens without the icon)
     void showMessage(const QString& title, const QString& text);
 
@@ -44,4 +49,9 @@ private:
     QPlatformSystemTrayIcon* m_Tray = nullptr;
     QPlatformMenu* m_Menu = nullptr;
     QVector<QPlatformMenuItem*> m_Items;
+    QString m_ToolTip;
+    QString m_Label;
+    QString m_IconFile;
+
+    void applyIcon();
 };
