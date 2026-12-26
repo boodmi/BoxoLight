@@ -32,6 +32,15 @@ TargetSpec=win32-clang-g++
 HostSpec=linux-g++
 EOF
 
+# The version number is baked into the Makefile of app/ as a define, and
+# neither qmake nor make notices that app/version.txt has changed: without
+# this the program keeps calling itself by the old number.
+if [ -f "$BUILD/app/Makefile" ] && [ "$ROOT/app/version.txt" -nt "$BUILD/app/Makefile" ]; then
+    rm -f "$BUILD"/app/Makefile*
+    touch "$ROOT/app/main.cpp" "$ROOT/app/host/boxoupdater.cpp" \
+          "$ROOT/app/backend/systemproperties.cpp" "$ROOT/app/backend/autoupdatechecker.cpp"
+fi
+
 cd "$BUILD"
 "$QT_HOST/bin/qmake" -qtconf "$BUILD/target_qt.conf" "$ROOT/moonlight-qt.pro" \
     CONFIG+=release CONFIG-=debug_and_release CONFIG-=force_debug_info \
