@@ -17,6 +17,7 @@
 #include <QWaitCondition>
 #include <QMap>
 #include <QHash>
+#include <QSet>
 #include <QSharedPointer>
 #include <QWeakPointer>
 #include <QVector>
@@ -248,6 +249,9 @@ public:
 
     void clientSideAttributeUpdated(QSharedPointer<NvComputer> computer);
 
+    // BoxoLight: saves the host list right now (another process is about to read it)
+    void flushHosts();
+
 signals:
     void computerStateChanged(QSharedPointer<NvComputer> computer);
 
@@ -270,6 +274,8 @@ private slots:
 
 private:
     void saveHosts();
+
+    void writeHosts();
 
     void saveHost(QSharedPointer<NvComputer> computer);
 
@@ -298,6 +304,8 @@ private:
     QMutex m_DelayedFlushMutex; // Lock ordering: Must never be acquired while holding m_Lock or NvComputer lock
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
+    QMutex m_WriteMutex;
+    QSet<QString> m_SeenUuids; // Protected by m_WriteMutex (the constructor aside)
     quint64 m_NextPairingAttemptId;
     QHash<QString, quint64> m_ActivePairingAttempts;
 };

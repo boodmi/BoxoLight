@@ -69,4 +69,10 @@ namespace HostConfig
 
     // Opens the main window: starts the UI or brings the running one forward
     void openMainWindow();
+
+    // Requests to connect from an address the user has just turned away are
+    // rejected without asking for a while (so nobody can pester with them)
+    QString plainAddress(QString address);
+    void muteAddress(const QString& address, int seconds);
+    bool addressMuted(const QString& address);
 }

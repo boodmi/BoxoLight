@@ -99,6 +99,7 @@ private:
     void clampPosition();
     QPoint toPixels(int windowX, int windowY) const;
     bool hitBubble(const QPoint& p) const;
+    QRectF logoArea() const;
     int hitMenuItem(const QPoint& p) const;
     void perform(const MenuItem& item);
     void render();
@@ -117,6 +118,7 @@ private:
     ClipLink* m_Clip;
     QString m_ReconnectAddress;
     QImage m_Logo;
+    QImage m_LogoScaled;
 
     int m_ViewWidth;
     int m_ViewHeight;

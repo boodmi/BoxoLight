@@ -37,6 +37,10 @@ public:
     // Brings the main window forward (starts it if needed)
     Q_INVOKABLE static void showMainWindow();
 
+    // A window of a connection tells the main window how it is doing
+    // ("started", "shown"): the main window waits for that
+    Q_INVOKABLE static void notifyMain(QString what);
+
     // The window is gone from the screen but the program stays: show the icon
     Q_INVOKABLE void hideToTray();
     Q_INVOKABLE void windowShown();
@@ -51,6 +55,7 @@ signals:
     void quittingChanged();
     void showRequested(QString address);
     void quitRequested();
+    void sessionNotice(QString what);
 
 protected:
     bool eventFilter(QObject* object, QEvent* event) override;

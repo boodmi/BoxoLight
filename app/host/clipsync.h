@@ -87,7 +87,13 @@ public slots:
     // Tell the client about this computer
     void sendInfo(QJsonObject info);
 
+    // The request to forget a device was dealt with: tell it so
+    void finishForget(quint64 id);
+
 signals:
+    // A device (its certificate, PEM) is about to pair again and asks to have
+    // its old pairing and unanswered requests removed. "known" - it is paired.
+    void forgetRequested(quint64 id, QByteArray certPem, QString address, bool known);
     void offerReceived(QJsonObject header, QByteArray payload);
     void linkChanged(bool up);
     void dropReceived(QString directory, int count);
@@ -110,6 +116,16 @@ private:
         bool dir;
     };
 
+    struct Knock {
+        QSslSocket* socket;
+        bool known;
+        bool asked = false;
+    };
+    enum { MAX_STRANGERS = 6 };
+
+    void onKnock(QSslSocket* socket, bool timedOut);
+    void closeKnock(QSslSocket* socket);
+    void processBuffer();
     void adoptSocket(QSslSocket* socket);
     void dropSocket();
     void sendFrame(const QJsonObject& header, const QByteArray& payload = QByteArray());
@@ -141,6 +157,10 @@ private:
 
     // Server mode
     QString m_StatePath;
+    QVector<Knock> m_Knocks;
+    QHash<quint64, QSslSocket*> m_Forgets;
+    quint64 m_ForgetSeq = 0;
+    bool m_FetchActive = false;
 
     // What we offered
     quint64 m_LocalSeq = 0;
@@ -190,6 +210,12 @@ public:
 
     bool isUp() const { return m_Up; }
 
+    // Server side: answer to forgetRequested()
+    void finishForget(quint64 id);
+    // Client side, before pairing; "done" is called on the thread of "context"
+    static void forgetDevice(QString host, int port, QByteArray certPem, QByteArray keyPem,
+                             QObject* context, std::function<void()> done);
+
     // Client side: send the files to the host's Downloads folder
     void sendDrop(QStringList paths);
     // Client side: ask the host to do something ("lock")
@@ -214,6 +240,7 @@ public:
 signals:
     void dropReceived(QString directory, int count);
     void dropSent(bool ok);
+    void forgetRequested(quint64 id, QByteArray certPem, QString address, bool known);
 
 private slots:
     void onCommandReceived(QString command);

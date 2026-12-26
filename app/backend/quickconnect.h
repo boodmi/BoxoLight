@@ -54,6 +54,8 @@ public:
 
     Q_INVOKABLE void connectTo(ComputerManager* manager, QString address);
     Q_INVOKABLE void cancel();
+    // Main window: the window of the connection we started has appeared
+    Q_INVOKABLE void sessionAppeared();
 
     State state() const { return m_State; }
     QString pin() const { return m_Pin; }
@@ -85,6 +87,7 @@ private:
     void stopSeeking();
     void stopAppPolling();
     void beginPairing();
+    void startPairing();
     void beginLaunch();
     bool tryLaunch();
 
@@ -99,6 +102,8 @@ private:
     QSharedPointer<NvComputer> m_Computer;
     QTimer m_Timeout;
     bool m_PollingStarted;
+    bool m_HandedOver = false;
+    quint64 m_Attempt = 0;
     QVariantList m_Hosts;
     QHash<QString, int> m_Online;
     QByteArray m_LoadedHosts;

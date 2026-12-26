@@ -30,6 +30,7 @@ AbstractButton {
             anchors.bottomMargin: 3
             radius: 14
             color: control.selected ? "#17304A" : (control.hovered || control.visualFocus ? "#101C2B" : "transparent")
+            Behavior on color { ColorAnimation { duration: 140 } }
             border.width: control.visualFocus ? 1 : 0
             border.color: "#4FA3E3"
         }
@@ -57,6 +58,7 @@ AbstractButton {
             sourceSize.height: 52
             source: control.iconSource
             opacity: control.selected ? 1.0 : 0.6
+            Behavior on opacity { NumberAnimation { duration: 140 } }
 
             Rectangle {
                 visible: control.badge

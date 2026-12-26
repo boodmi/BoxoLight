@@ -34,6 +34,10 @@ Button {
         border.width: control.primary ? 0 : 1
         border.color: control.visualFocus ? "#4FA3E3" : (control.danger ? "#5A2E36" : "#27405C")
         color: control.primary ? "#4FA3E3" : (control.down ? "#0F1B29" : (control.hovered ? "#1D3047" : "#16263A"))
+        scale: control.down ? 0.98 : 1.0
+        Behavior on color { ColorAnimation { duration: 110 } }
+        Behavior on opacity { NumberAnimation { duration: 110 } }
+        Behavior on scale { NumberAnimation { duration: 80 } }
 
         Rectangle {
             anchors.fill: parent

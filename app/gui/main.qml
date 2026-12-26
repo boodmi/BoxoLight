@@ -1,8 +1,8 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
-import QtQuick.Layouts 1.3
-import QtQuick.Window 2.2
-import QtQuick.Controls.Material 2.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+import QtQuick.Controls.Material
 
 import ComputerManager 1.0
 import StreamingPreferences 1.0
@@ -37,6 +37,8 @@ ApplicationWindow {
     // (often light) colors, so there we draw the title bar ourselves.
     readonly property bool customFrame: customWindowFrame
     readonly property bool framed: customFrame && visibility === Window.Windowed
+    // Rounded corners, like the windows of macOS have
+    readonly property int cornerRadius: framed ? 12 : 0
     flags: customFrame ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     function toggleMaximized() {
@@ -53,8 +55,12 @@ ApplicationWindow {
     height: sessionMode ? 520 : 700
     minimumWidth: sessionMode ? 620 : 780
     minimumHeight: sessionMode ? 440 : 560
-    color: "#0B121C"
+    color: customFrame ? "transparent" : "#0B121C"
     Material.background: "#0B121C"
+    background: Rectangle {
+        color: "#0B121C"
+        radius: window.cornerRadius
+    }
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
@@ -66,7 +72,15 @@ ApplicationWindow {
 
     Component.onCompleted: {
         // Show the window according to the user's preferences
-        if (SystemProperties.hasDesktopEnvironment) {
+        if (sessionMode) {
+            // The window of a connection stays out of sight: the main window
+            // shows the progress, and then the desktop comes. It appears only
+            // if there is something to say (see ConnectView).
+            if (uiShotRequested) {
+                window.show()
+            }
+        }
+        else if (SystemProperties.hasDesktopEnvironment) {
             if (StreamingPreferences.uiDisplayMode == StreamingPreferences.UI_MAXIMIZED) {
                 window.showMaximized()
             }
@@ -118,11 +132,12 @@ ApplicationWindow {
         visible: false
         font: ToolTip.toolTip.font
         text: ToolTip.toolTip.text
+
+        // This configures the maximum width of the singleton attached QML ToolTip. If left unconstrained,
+        // it will never insert a line break and just extend on forever.
+        ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
     }
 
-    // This configures the maximum width of the singleton attached QML ToolTip. If left unconstrained,
-    // it will never insert a line break and just extend on forever.
-    ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
 
     function goBack() {
         if (stackView.busy) {
@@ -147,6 +162,23 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         focus: true
         clip: true
+
+        // Pages fade into each other
+        pushEnter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "y"; from: 10; to: 0; duration: 160; easing.type: Easing.OutCubic }
+            }
+        }
+        pushExit: Transition {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 }
+        }
+        popEnter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 160; easing.type: Easing.OutCubic }
+        }
+        popExit: Transition {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 }
+        }
 
         Component.onCompleted: {
             // Perform our early initialization before constructing
@@ -208,6 +240,9 @@ ApplicationWindow {
     onVisibleChanged: {
         // Poll for gamepad input only when the window is in focus
         SdlGamepadKeyNavigation.notifyWindowFocus(visible && active)
+        if (sessionMode && visible) {
+            shell.notifyMain("shown")
+        }
     }
 
     onActiveChanged: {
@@ -245,6 +280,7 @@ ApplicationWindow {
         width: sessionMode ? 0 : 104
         clip: true
         color: "#080D15"
+        bottomLeftRadius: window.cornerRadius
 
         readonly property string page: stackView.currentItem instanceof SettingsView ? "settings" :
                                        (stackView.currentItem instanceof HostView ? "host" : "connect")
@@ -283,6 +319,8 @@ ApplicationWindow {
 
             NavButton {
                 text: "Этот компьютер"
+                // The Mac version only connects to other computers
+                visible: Qt.platform.os !== "osx"
                 iconSource: "qrc:/res/nav_host.svg"
                 selected: toolBar.page === "host"
                 badge: hostManager.pendingPairings.length > 0
@@ -323,6 +361,7 @@ ApplicationWindow {
             height: 30
             radius: 15
             color: updateArea.containsMouse ? "#2A6DA8" : "#1D4E7A"
+            Behavior on color { ColorAnimation { duration: 120 } }
 
             Label {
                 anchors.centerIn: parent
@@ -364,6 +403,8 @@ ApplicationWindow {
         height: window.customFrame ? 38 : 0
         visible: window.customFrame
         color: "#080D15"
+        topLeftRadius: window.cornerRadius
+        topRightRadius: window.cornerRadius
         z: 50
 
         MouseArea {
@@ -398,6 +439,8 @@ ApplicationWindow {
                     width: 46
                     height: titleBar.height
                     color: frameButtonArea.containsMouse ? (modelData.danger ? "#C0392B" : "#17283B") : "transparent"
+                    topRightRadius: modelData.action === "close" ? window.cornerRadius : 0
+                    Behavior on color { ColorAnimation { duration: 100 } }
 
                     Label {
                         anchors.centerIn: parent
@@ -440,6 +483,7 @@ ApplicationWindow {
         anchors.fill: parent
         visible: window.framed
         color: "transparent"
+        radius: window.cornerRadius
         border.width: 1
         border.color: "#27405C"
         z: 60
@@ -521,9 +565,14 @@ ApplicationWindow {
 
         function onShowRequested(address) {
             shell.windowShown()
+            if (window.visibility === Window.Minimized) {
+                window.showNormal()
+            }
             window.show()
             window.raise()
             window.requestActivate()
+            // Most likely somebody asks to connect to this computer
+            hostManager.refresh()
             if (address.length > 0 && stackView.currentItem && stackView.currentItem.startConnection) {
                 stackView.currentItem.startConnection(address)
             }
@@ -547,6 +596,162 @@ ApplicationWindow {
 
     RenameDialog {
         id: renameDialog
+    }
+
+    // --- Somebody asks to connect to this computer ---
+    // The code shown on the device that asks is what lets it in: nobody gets
+    // access by a click alone, however many requests they send.
+    function checkRequests() {
+        if (sessionMode) {
+            return
+        }
+        var pending = hostManager.pendingPairings
+        if (pending.length === 0) {
+            if (requestDialog.visible) {
+                requestDialog.close()
+            }
+            return
+        }
+        if (requestDialog.visible) {
+            var still = false
+            for (var i = 0; i < pending.length; i++) {
+                still = still || pending[i].id === requestDialog.request.id
+            }
+            if (!still) {
+                requestDialog.close()
+            }
+            return
+        }
+        if (requestDialog.postponed.indexOf(pending[0].id) < 0 && !hostManager.legacyPin) {
+            requestDialog.request = pending[0]
+            requestDialog.message = ""
+            requestPin.clear()
+            requestDialog.open()
+        }
+    }
+
+    Connections {
+        target: hostManager
+
+        function onPendingChanged() {
+            window.checkRequests()
+        }
+
+        function onPinResult(ok, message) {
+            if (!requestDialog.visible) {
+                return
+            }
+            requestDialog.busy = false
+            if (ok) {
+                requestDialog.close()
+            }
+            else {
+                requestDialog.message = "Код не подошёл. Проверьте его на экране того устройства."
+                requestPin.clear()
+                requestPin.forceActiveFocus()
+            }
+        }
+    }
+
+    NavigableDialog {
+        id: requestDialog
+        width: Math.min(window.width - 60, 480)
+        padding: 28
+        closePolicy: Popup.CloseOnEscape
+
+        property var request: ({ id: "", name: "", address: "" })
+        property var postponed: []
+        property string message: ""
+        property bool busy: false
+
+        function allow() {
+            if (requestPin.complete && !busy) {
+                busy = true
+                message = ""
+                hostManager.submitPin(request.id, requestPin.text, request.name)
+            }
+        }
+
+        onOpened: requestPin.forceActiveFocus()
+        onClosed: {
+            busy = false
+            // Closed without an answer: it stays on the "This computer" page
+            if (postponed.indexOf(request.id) < 0) {
+                postponed.push(request.id)
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                text: "Запрос на подключение"
+                font.pointSize: 16
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pointSize: 11
+                textFormat: Text.PlainText
+                text: "«" + (requestDialog.request.name || "Устройство") + "»" +
+                      (requestDialog.request.address ? " (" + requestDialog.request.address + ")" : "") +
+                      " хочет управлять этим компьютером."
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.65
+                font.pointSize: 10
+                text: "Чтобы разрешить, введите код из 4 цифр, который показан на экране того устройства. " +
+                      "Если вы не ждёте подключения — отклоните: запросы с этого адреса не будут показываться 10 минут."
+            }
+
+            PinInput {
+                id: requestPin
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 6
+                active: !requestDialog.busy
+                onAccepted: requestDialog.allow()
+            }
+
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                visible: text.length > 0
+                color: "#FF8A8A"
+                font.pointSize: 10
+                text: requestDialog.message
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 10
+
+                BoxoButton {
+                    Layout.fillWidth: true
+                    primary: false
+                    danger: true
+                    text: "Отклонить"
+                    onClicked: {
+                        hostManager.rejectPairing(requestDialog.request.id, requestDialog.request.address)
+                        requestDialog.close()
+                    }
+                }
+
+                BoxoButton {
+                    Layout.fillWidth: true
+                    enabled: requestPin.complete && !requestDialog.busy
+                    text: "Разрешить"
+                    onClicked: requestDialog.allow()
+                }
+            }
+        }
     }
 
     NavigableDialog {

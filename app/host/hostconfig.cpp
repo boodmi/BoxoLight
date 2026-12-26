@@ -1,5 +1,7 @@
 #include "hostconfig.h"
 
+#include <QDateTime>
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -502,6 +504,40 @@ void openMainWindow()
     process.setProcessEnvironment(environment);
     process.setProgram(QCoreApplication::applicationFilePath());
     process.startDetached();
+}
+
+QString plainAddress(QString address)
+{
+    address = address.trimmed().toLower();
+    if (address.startsWith("::ffff:")) {
+        address = address.mid(7);
+    }
+    if (address.startsWith('[') && address.endsWith(']')) {
+        address = address.mid(1, address.size() - 2);
+    }
+    return address;
+}
+
+void muteAddress(const QString& address, int seconds)
+{
+    QString path = hostDir() + "/muted.json";
+    qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    QJsonObject muted;
+    const QJsonObject saved = readJson(path);
+    for (auto it = saved.begin(); it != saved.end(); ++it) {
+        if ((qint64)it.value().toDouble() > now) {
+            muted[it.key()] = it.value();
+        }
+    }
+    muted[plainAddress(address)] = (double)(now + seconds * 1000LL);
+    writePrivateFile(path, QJsonDocument(muted).toJson());
+}
+
+bool addressMuted(const QString& address)
+{
+    const QJsonObject muted = readJson(hostDir() + "/muted.json");
+    return (qint64)muted.value(plainAddress(address)).toDouble() > QDateTime::currentMSecsSinceEpoch();
 }
 
 }

@@ -1,7 +1,7 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
-import QtQuick.Layouts 1.3
-import QtQuick.Controls.Material 2.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Controls.Material
 
 import ComputerManager 1.0
 import QuickConnect 1.0
@@ -25,7 +25,6 @@ Item {
     // sessionMode set: no lists, just the progress, the code and the stream.
     readonly property bool sessionMode: shell.sessionMode
     property bool sessionStreaming: false
-    property string launchedAddress: ""
 
     // Hosts shown on the current tab: favorites or everything, most recent first
     readonly property var shownHosts: {
@@ -52,19 +51,18 @@ Item {
         if (addressField.text.trim().length === 0) {
             return
         }
-        if (sessionMode) {
-            quickConnect.connectTo(ComputerManager, addressField.text)
-        }
-        else if (shell.startSession(addressField.text)) {
-            launchedAddress = addressField.text.trim()
-            launchedTimer.restart()
-        }
+        // The main window finds the computer and, the first time, shows the
+        // code. The desktop itself then opens in a window of its own.
+        quickConnect.connectTo(ComputerManager, addressField.text)
     }
 
-    Timer {
-        id: launchedTimer
-        interval: 6000
-        onTriggered: connectView.launchedAddress = ""
+    Connections {
+        target: shell
+
+        // The window of the connection has taken over
+        function onSessionNotice(what) {
+            quickConnect.sessionAppeared()
+        }
     }
 
     // The other windows add hosts to the lists; and who is online changes
@@ -137,10 +135,17 @@ Item {
             if (connectView.sessionMode && state === QuickConnect.Idle) {
                 sessionIdleTimer.restart()
             }
+            if (connectView.sessionMode && !window.visible &&
+                    (state === QuickConnect.Failed || state === QuickConnect.Pairing)) {
+                // Something to tell or to ask after all
+                window.show()
+                window.raise()
+            }
         }
 
         onSessionCreated: function(appName, session, isResume) {
             connectView.sessionStreaming = true
+            session.connectionStarted.connect(function() { shell.notifyMain("started") })
             var component = Qt.createComponent("StreamSegue.qml")
             stackView.push(component, {
                 "appName": appName,
@@ -241,15 +246,6 @@ Item {
             }
         }
 
-        // The connection just started lives in another window
-        Label {
-            Layout.fillWidth: true
-            visible: connectView.launchedAddress.length > 0
-            opacity: 0.7
-            font.pointSize: 10
-            text: "Подключение к " + connectView.launchedAddress + " открывается в отдельном окне."
-        }
-
         // --- New connection ---
         Rectangle {
             Layout.fillWidth: true
@@ -312,6 +308,7 @@ Item {
                             color: "#0B121C"
                             border.width: addressField.activeFocus ? 2 : 1
                             border.color: addressField.activeFocus ? "#4FA3E3" : "#27405C"
+                            Behavior on border.color { ColorAnimation { duration: 120 } }
                         }
 
                         Component.onCompleted: selectAll()
@@ -357,7 +354,8 @@ Item {
                     Layout.topMargin: 6
                     Layout.preferredHeight: 26
                     spacing: 10
-                    visible: quickConnect.state !== QuickConnect.Idle
+                    opacity: quickConnect.state !== QuickConnect.Idle ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 150 } }
 
                     BusyIndicator {
                         Layout.preferredHeight: 26
@@ -447,8 +445,8 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.7
                     font.pointSize: 10
-                    text: "Этот код нужно ввести на компьютере «" + quickConnect.hostName + "»: в BoxoLight, раздел «Этот компьютер». " +
-                          "Подключение начнётся сразу после подтверждения. Код нужен только в первый раз."
+                    text: "На компьютере «" + quickConnect.hostName + "» появилось окно BoxoLight с запросом на подключение. " +
+                          "Введите там этот код и нажмите «Разрешить» — рабочий стол откроется сразу. Код нужен только в первый раз."
                 }
 
                 RowLayout {
@@ -494,6 +492,7 @@ Item {
                     background: Rectangle {
                         radius: 18
                         color: hostTabs.currentIndex === index ? "#17304A" : (tab.hovered ? "#101C2B" : "transparent")
+                        Behavior on color { ColorAnimation { duration: 120 } }
                         border.width: 1
                         border.color: hostTabs.currentIndex === index ? "#2C5278" : "transparent"
                     }
@@ -554,7 +553,12 @@ Item {
                         color: tileArea.containsMouse ? "#17283B" : "#121E2D"
                         border.width: 1
                         border.color: tileArea.containsMouse ? "#4FA3E3" : "#1D2C40"
-                        opacity: connectView.busy ? 0.5 : 1.0
+                        opacity: connectView.busy || connectView.pairing ? 0.5 : 1.0
+                        scale: tileArea.pressed ? 0.98 : 1.0
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                        Behavior on border.color { ColorAnimation { duration: 120 } }
+                        Behavior on opacity { NumberAnimation { duration: 150 } }
+                        Behavior on scale { NumberAnimation { duration: 90 } }
 
                         MouseArea {
                             id: tileArea

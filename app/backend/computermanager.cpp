@@ -439,6 +439,7 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
         settings.setArrayIndex(i);
         QSharedPointer<NvComputer> computer = QSharedPointer<NvComputer>::create(settings);
         m_KnownHosts[computer->uuid] = computer;
+        m_SeenUuids.insert(computer->uuid);
     }
     settings.endArray();
 
@@ -589,38 +590,81 @@ void DelayedFlushThread::run() {
         }
 
         // Perform the flush
-        {
-            QSettings settings;
+        m_ComputerManager->writeHosts();
+    }
+}
 
-            // First, write to the backup location
-            settings.beginWriteArray(SER_HOSTS_BACKUP);
-            {
-                QReadLocker lock(&m_ComputerManager->m_Lock);
-                int i = 0;
-                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                    settings.setArrayIndex(i++);
-                    computer->serialize(settings, false);
+// BoxoLight: every window of a connection is a process of its own and keeps
+// its own copy of this list. Writing ours as it is would throw away what
+// another process has saved meanwhile (a host it has just paired with), so
+// what is on disk is merged in first.
+void ComputerManager::writeHosts()
+{
+    QMutexLocker writeLocker(&m_WriteMutex);
+
+    QSettings settings;
+    settings.sync();
+
+    QVector<QSharedPointer<NvComputer>> onDisk;
+    int count = settings.beginReadArray(SER_HOSTS);
+    for (int i = 0; i < count; i++) {
+        settings.setArrayIndex(i);
+        onDisk.append(QSharedPointer<NvComputer>::create(settings));
+    }
+    settings.endArray();
+
+    QVector<QSharedPointer<NvComputer>> hosts;
+    {
+        QReadLocker lock(&m_Lock);
+
+        for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
+            m_SeenUuids.insert(computer->uuid);
+            hosts.append(computer);
+        }
+
+        for (const QSharedPointer<NvComputer>& saved : std::as_const(onDisk)) {
+            QSharedPointer<NvComputer> ours = m_KnownHosts.value(saved->uuid);
+            if (ours.isNull()) {
+                // Not ours and not deleted by us: somebody else's addition
+                if (!saved->uuid.isEmpty() && !m_SeenUuids.contains(saved->uuid)) {
+                    hosts.append(saved);
                 }
             }
-            settings.endArray();
-
-            // Next, write to the primary location
-            settings.remove(SER_HOSTS);
-            settings.beginWriteArray(SER_HOSTS);
-            {
-                QReadLocker lock(&m_ComputerManager->m_Lock);
-                int i = 0;
-                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                    settings.setArrayIndex(i++);
-                    computer->serialize(settings, true);
+            else if (!saved->serverCert.isNull()) {
+                // Another process has paired with a host we only know about
+                QWriteLocker computerLock(&ours->lock);
+                if (ours->serverCert.isNull()) {
+                    ours->serverCert = saved->serverCert;
                 }
             }
-            settings.endArray();
-
-            // Finally, delete the backup copy
-            settings.remove(SER_HOSTS_BACKUP);
         }
     }
+
+    // First, write to the backup location
+    settings.beginWriteArray(SER_HOSTS_BACKUP);
+    for (int i = 0; i < hosts.size(); i++) {
+        settings.setArrayIndex(i);
+        hosts[i]->serialize(settings, false);
+    }
+    settings.endArray();
+
+    // Next, write to the primary location
+    settings.remove(SER_HOSTS);
+    settings.beginWriteArray(SER_HOSTS);
+    for (int i = 0; i < hosts.size(); i++) {
+        settings.setArrayIndex(i);
+        hosts[i]->serialize(settings, true);
+    }
+    settings.endArray();
+
+    // Finally, delete the backup copy
+    settings.remove(SER_HOSTS_BACKUP);
+    settings.sync();
+}
+
+void ComputerManager::flushHosts()
+{
+    writeHosts();
 }
 
 void ComputerManager::saveHosts()

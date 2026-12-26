@@ -141,6 +141,9 @@ void ClipWorker::stop()
         m_ReconnectTimer = nullptr;
     }
     dropSocket();
+    while (!m_Knocks.isEmpty()) {
+        closeKnock(m_Knocks.first().socket);
+    }
     if (m_Server != nullptr) {
         delete m_Server;
         m_Server = nullptr;
@@ -188,34 +191,153 @@ void ClipWorker::onNewConnection()
             continue;
         }
 
-        if (!peerAllowed(socket->peerCertificate())) {
-            qWarning() << "Clipboard: refused" << socket->peerAddress().toString() << "- not a paired device";
+        // A paired device may come to share the clipboard. Anybody may ask to
+        // have its own leftovers of a pairing cleaned up ("forget"), which is
+        // all a stranger gets, and only a few of them wait at a time.
+        bool known = peerAllowed(socket->peerCertificate());
+        int strangers = 0;
+        for (const Knock& knock : std::as_const(m_Knocks)) {
+            strangers += knock.known ? 0 : 1;
+        }
+        if (socket->peerCertificate().isNull() || (!known && strangers >= MAX_STRANGERS)) {
             socket->abort();
             socket->deleteLater();
             continue;
         }
 
-        qInfo() << "Clipboard: connected" << socket->peerAddress().toString();
-
-        // One controlling device at a time: the newest wins. The previous
-        // one is told so and doesn't come back to fight for the place.
-        if (m_Socket != nullptr && m_Up) {
-            QJsonObject bye;
-            bye["t"] = "bye";
-            sendFrame(bye);
-
-            // Let the goodbye reach it before the connection goes away
-            QSslSocket* previous = m_Socket;
-            m_Socket = nullptr;
-            previous->disconnect(this);
-            connect(previous, &QSslSocket::disconnected, previous, &QObject::deleteLater);
-            previous->disconnectFromHost();
-        }
-        dropSocket();
         socket->setParent(this);
-        adoptSocket(socket);
-        onEncrypted();
+        m_Knocks.append({ socket, known });
+        connect(socket, &QSslSocket::readyRead, this, [this, socket]() { onKnock(socket, false); });
+        connect(socket, &QSslSocket::disconnected, this, [this, socket]() { closeKnock(socket); });
+        // Versions before 1.1 say nothing first
+        QTimer::singleShot(known ? 700 : 1500, socket, [this, socket]() { onKnock(socket, true); });
+        onKnock(socket, false);
     }
+}
+
+void ClipWorker::closeKnock(QSslSocket* socket)
+{
+    for (int i = 0; i < m_Knocks.size(); i++) {
+        if (m_Knocks[i].socket == socket) {
+            m_Knocks.removeAt(i);
+            break;
+        }
+    }
+    for (auto it = m_Forgets.begin(); it != m_Forgets.end(); ) {
+        it = it.value() == socket ? m_Forgets.erase(it) : std::next(it);
+    }
+    socket->disconnect(this);
+    socket->abort();
+    socket->deleteLater();
+}
+
+// The first frame of a new connection tells what it came for
+void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
+{
+    int index = -1;
+    for (int i = 0; i < m_Knocks.size(); i++) {
+        if (m_Knocks[i].socket == socket) {
+            index = i;
+        }
+    }
+    if (index < 0) {
+        return;
+    }
+    bool known = m_Knocks[index].known;
+
+    QString type;
+    bool decided = timedOut;
+    qint64 frameSize = 0;
+    QByteArray head = socket->peek(8 + 256);
+    if (head.size() >= 8) {
+        quint32 headerSize = qFromBigEndian<quint32>(head.constData());
+        quint32 payloadSize = qFromBigEndian<quint32>(head.constData() + 4);
+        if (headerSize > 256 || payloadSize != 0) {
+            // Something bigger than a greeting: regular traffic
+            decided = true;
+        }
+        else if (head.size() >= 8 + (qsizetype)headerSize) {
+            type = QJsonDocument::fromJson(head.mid(8, headerSize)).object()["t"].toString();
+            frameSize = 8 + headerSize;
+            decided = true;
+        }
+    }
+    if (!decided) {
+        return;
+    }
+
+    if (type == "forget") {
+        if (m_Knocks[index].asked) {
+            return;
+        }
+        m_Knocks[index].asked = true;
+        socket->read(frameSize);
+
+        quint64 id = ++m_ForgetSeq;
+        m_Forgets[id] = socket;
+        qInfo() << "Clipboard:" << socket->peerAddress().toString() << "asks to be forgotten before pairing again";
+        emit forgetRequested(id, socket->peerCertificate().toPem(), socket->peerAddress().toString(), known);
+
+        // Whoever handles it answers through finishForget(); don't wait forever
+        QTimer::singleShot(6000, socket, [this, socket]() { closeKnock(socket); });
+        return;
+    }
+
+    if (m_Knocks[index].asked) {
+        return;
+    }
+    m_Knocks.removeAt(index);
+    socket->disconnect(this);
+
+    if (!known) {
+        qWarning() << "Clipboard: refused" << socket->peerAddress().toString() << "- not a paired device";
+        socket->abort();
+        socket->deleteLater();
+        return;
+    }
+
+    qInfo() << "Clipboard: connected" << socket->peerAddress().toString();
+
+    // One controlling device at a time: the newest wins. The previous
+    // one is told so and doesn't come back to fight for the place.
+    if (m_Socket != nullptr && m_Up) {
+        QJsonObject bye;
+        bye["t"] = "bye";
+        sendFrame(bye);
+
+        // Let the goodbye reach it before the connection goes away
+        QSslSocket* previous = m_Socket;
+        m_Socket = nullptr;
+        previous->disconnect(this);
+        connect(previous, &QSslSocket::disconnected, previous, &QObject::deleteLater);
+        previous->disconnectFromHost();
+    }
+    dropSocket();
+    adoptSocket(socket);
+    onEncrypted();
+
+    // What came while we were making up our mind
+    if (m_Socket == socket) {
+        m_Buffer += socket->readAll();
+        processBuffer();
+    }
+}
+
+void ClipWorker::finishForget(quint64 id)
+{
+    QSslSocket* socket = m_Forgets.take(id);
+    if (socket == nullptr) {
+        return;
+    }
+
+    QByteArray header = "{\"t\":\"forgot\"}";
+    char sizes[8];
+    qToBigEndian<quint32>((quint32)header.size(), sizes);
+    qToBigEndian<quint32>(0, sizes + 4);
+    socket->write(sizes, sizeof(sizes));
+    socket->write(header);
+    socket->flush();
+    socket->disconnectFromHost();
 }
 
 bool ClipWorker::peerAllowed(const QSslCertificate& certificate)
@@ -301,6 +423,11 @@ void ClipWorker::onEncrypted()
             return;
         }
         qInfo() << "Clipboard: connected to" << m_Host;
+
+        // Tells the agent right away that this is a regular connection
+        QJsonObject hello;
+        hello["t"] = "hello";
+        sendFrame(hello);
     }
 
     m_Up = true;
@@ -354,7 +481,11 @@ void ClipWorker::onReadyRead()
     }
 
     m_Buffer += m_Socket->readAll();
+    processBuffer();
+}
 
+void ClipWorker::processBuffer()
+{
     for (;;) {
         if (m_Buffer.size() < 8) {
             return;
@@ -385,41 +516,54 @@ void ClipWorker::onReadyRead()
     }
 }
 
-// Turns a path from the other computer into a safe one under our download directory
-QString ClipWorker::receivePath(const QString& rel)
+// Makes one name of a path from the other computer harmless
+static QString cleanPart(QString part)
 {
     static const QSet<QString> k_Reserved = {
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
     };
 
+    for (QChar& ch : part) {
+        if (ch.unicode() < 32 || QStringLiteral("/\\:*?\"<>|").contains(ch)) {
+            ch = '_';
+        }
+    }
+    while (part.endsWith('.') || part.endsWith(' ')) {
+        part.chop(1);
+    }
+    if (part.isEmpty() || part == "..") {
+        part = "_";
+    }
+    if (k_Reserved.contains(part.section('.', 0, 0).toUpper())) {
+        part.prepend('_');
+    }
+    return part;
+}
+
+// Turns a path from the other computer into a safe one under our download directory
+QString ClipWorker::receivePath(const QString& rel)
+{
     QStringList clean;
     const QStringList parts = rel.split('/', Qt::SkipEmptyParts);
-    for (QString part : parts) {
-        for (QChar& ch : part) {
-            if (ch.unicode() < 32 || QStringLiteral("\\:*?\"<>|").contains(ch)) {
-                ch = '_';
-            }
-        }
-        while (part.endsWith('.') || part.endsWith(' ')) {
-            part.chop(1);
-        }
-        if (part.isEmpty() || part == "..") {
-            part = "_";
-        }
-        if (k_Reserved.contains(part.section('.', 0, 0).toUpper())) {
-            part.prepend('_');
-        }
-        clean << part;
+    for (const QString& part : parts) {
+        clean << cleanPart(part);
     }
 
     if (clean.isEmpty()) {
         return QString();
     }
     if (m_DropReceiving) {
-        // Names already taken in the Downloads folder were replaced
-        clean[0] = m_DropNames.value(clean[0], clean[0]);
+        // Names already taken in the Downloads folder were replaced. Nothing
+        // but what was announced goes there.
+        if (m_DropDir.isEmpty() || !m_DropNames.contains(clean[0])) {
+            return QString();
+        }
+        clean[0] = m_DropNames.value(clean[0]);
         return m_DropDir + "/" + clean.join('/');
+    }
+    if (m_ReceiveDir.isEmpty()) {
+        return QString();
     }
     return m_ReceiveDir + "/" + clean.join('/');
 }
@@ -431,12 +575,26 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
     if (type == "c") {
         // A piece of the file being received
         if (m_ReceiveFile.isOpen()) {
-            m_ReceiveFile.write(payload);
+            qint64 take = qMin<qint64>(payload.size(), m_ReceiveLeft);
+            m_ReceiveLeft -= take;
+            if (take > 0 && m_ReceiveFile.write(payload.constData(), take) != take) {
+                qWarning() << "Clipboard: can't write" << m_ReceiveFile.fileName();
+                m_ReceiveFile.close();
+                if (m_DropReceiving) {
+                    endDropReceive(false);
+                }
+                else {
+                    finishFetch(false);
+                }
+                return;
+            }
             QMutexLocker lock(&m_Fetch->mutex);
-            m_Fetch->bytesDone += payload.size();
+            m_Fetch->bytesDone += take;
         }
     }
     else if (type == "clip") {
+        // Whoever is downloading the previous offer won't get the rest of it
+        finishFetch(false);
         m_RemoteSeq = (quint64)header["seq"].toDouble();
         m_RemoteOffer = header;
         qInfo() << "Clipboard: remote" << header["kind"].toString() << "offered";
@@ -483,7 +641,7 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
         m_DropNames.clear();
         const QJsonArray top = header["top"].toArray();
         for (const QJsonValue& value : top) {
-            QString name = value.toString();
+            QString name = cleanPart(value.toString());
             QFileInfo info(name);
             QString unique = name;
             for (int n = 2; QFileInfo::exists(m_DropDir + "/" + unique) && n < 1000; n++) {
@@ -543,6 +701,10 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
                 (quint64)header["seq"].toDouble() != (drop ? m_DropRemoteSeq : m_RemoteSeq)) {
             return;
         }
+        // Files arrive only when we have asked for them
+        if (!drop && !m_FetchActive) {
+            return;
+        }
 
         QJsonObject entry = (drop ? m_DropOffer : m_RemoteOffer)["files"].toArray().at(header["id"].toInt(-1)).toObject();
         QString path = receivePath(entry["n"].toString());
@@ -556,6 +718,7 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
         else {
             QDir().mkpath(QFileInfo(path).absolutePath());
             m_ReceiveFile.setFileName(path);
+            m_ReceiveLeft = (qint64)entry["s"].toDouble();
             if (!m_ReceiveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                 qWarning() << "Clipboard: can't create" << path;
                 if (drop) {
@@ -738,6 +901,17 @@ void ClipWorker::pumpSend()
 
 void ClipWorker::sendOffer(QJsonObject header, QByteArray payload)
 {
+    if (m_Sending && !m_SendIsDrop) {
+        // The files being pasted on the other side are not on our clipboard anymore
+        QJsonObject reply;
+        reply["t"] = "err";
+        reply["seq"] = (double)m_SendSeq;
+        sendFrame(reply);
+        endSending(false);
+        m_Sending = false;
+        m_SendFile.close();
+    }
+
     m_LocalSeq++;
     m_LocalFiles.clear();
 
@@ -883,6 +1057,7 @@ void ClipWorker::requestFiles(quint64 seq)
     }
 
     m_ReceiveFile.close();
+    m_FetchActive = true;
     m_ReceiveDir = m_ReceiveRoot + "/" + QString::number(seq);
     QDir(m_ReceiveDir).removeRecursively();
     QDir().mkpath(m_ReceiveDir);
@@ -897,7 +1072,10 @@ void ClipWorker::requestFiles(quint64 seq)
 
 void ClipWorker::finishFetch(bool ok)
 {
-    m_ReceiveFile.close();
+    if (!m_DropReceiving) {
+        m_ReceiveFile.close();
+    }
+    m_FetchActive = false;
 
     QMutexLocker lock(&m_Fetch->mutex);
     if (m_Fetch->status != ClipFetchState::Running) {
@@ -1100,6 +1278,7 @@ ClipLink::ClipLink(QObject* parent)
     connect(m_Worker, &ClipWorker::dropReceived, this, &ClipLink::dropReceived);
     connect(m_Worker, &ClipWorker::dropSent, this, &ClipLink::dropSent);
     connect(m_Worker, &ClipWorker::commandReceived, this, &ClipLink::onCommandReceived);
+    connect(m_Worker, &ClipWorker::forgetRequested, this, &ClipLink::forgetRequested);
     m_Thread.setObjectName("BoxoLight clipboard");
     m_Thread.start();
 
@@ -1146,9 +1325,75 @@ void ClipLink::startClient(QString host, int port, QByteArray certPem, QByteArra
                               Q_ARG(QByteArray, keyPem), Q_ARG(QByteArray, serverCertPem));
 }
 
+void ClipLink::finishForget(quint64 id)
+{
+    QMetaObject::invokeMethod(m_Worker, "finishForget", Qt::QueuedConnection, Q_ARG(quint64, id));
+}
+
+// Before pairing with a host anew: its agent may still hold what is left of
+// the previous pairing of this device (Sunshine refuses a device it has twice)
+// or a request that was never answered. It is asked to drop both. Hosts
+// without our agent don't answer, and then pairing goes on as it always did.
+void ClipLink::forgetDevice(QString host, int port, QByteArray certPem, QByteArray keyPem,
+                            QObject* context, std::function<void()> done)
+{
+    QSslSocket* socket = new QSslSocket(context);
+    QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+    config.setLocalCertificate(QSslCertificate(certPem));
+    config.setPrivateKey(QSslKey(keyPem, QSsl::Rsa));
+    // We aren't paired, so there is no certificate to expect. Nothing but
+    // the request itself is said here.
+    config.setPeerVerifyMode(QSslSocket::VerifyNone);
+    socket->setSslConfiguration(config);
+
+    auto finished = std::make_shared<bool>(false);
+    auto finish = [socket, finished, done]() {
+        if (*finished) {
+            return;
+        }
+        *finished = true;
+        socket->disconnect();
+        socket->abort();
+        socket->deleteLater();
+        done();
+    };
+
+    QObject::connect(socket, &QSslSocket::encrypted, socket, [socket]() {
+        QByteArray header = "{\"t\":\"forget\"}";
+        char sizes[8];
+        qToBigEndian<quint32>((quint32)header.size(), sizes);
+        qToBigEndian<quint32>(0, sizes + 4);
+        socket->write(sizes, sizeof(sizes));
+        socket->write(header);
+    });
+    QObject::connect(socket, &QSslSocket::readyRead, socket, finish);
+    QObject::connect(socket, &QSslSocket::disconnected, socket, finish);
+    QObject::connect(socket, &QSslSocket::errorOccurred, socket, [finish](QAbstractSocket::SocketError) { finish(); });
+    QObject::connect(socket, &QSslSocket::sslErrors, socket, [socket](const QList<QSslError>&) { socket->ignoreSslErrors(); });
+
+    // Nobody listening behind a firewall looks like silence
+    QTimer::singleShot(1500, socket, [socket, finish]() {
+        if (!socket->isEncrypted()) {
+            finish();
+        }
+    });
+    QTimer::singleShot(5000, socket, finish);
+
+    socket->connectToHostEncrypted(host, port);
+}
+
 void ClipLink::onLinkChanged(bool up)
 {
     m_Up = up;
+    {
+        // Another device counts its offers from the start again
+        QMutexLocker lock(&m_Fetch.mutex);
+        if (m_Fetch.status != ClipFetchState::Running) {
+            m_Fetch.seq = 0;
+            m_Fetch.status = ClipFetchState::Idle;
+            m_Fetch.paths.clear();
+        }
+    }
     if (up) {
         // The other side has just learned what we had; forget what it had
         m_LastText.clear();
@@ -1223,9 +1468,8 @@ void ClipLink::pump()
 #ifndef Q_OS_WIN32
     // On Windows the stream's own message loop keeps Qt's clipboard alive.
     // Elsewhere somebody has to run Qt's events.
-    if (m_Up) {
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-    }
+    // (Also while not connected: the news that we are comes as an event.)
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 #endif
 }
 

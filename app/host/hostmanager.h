@@ -64,7 +64,7 @@ public:
     Q_INVOKABLE void stop();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void submitPin(QString pairingId, QString pin, QString name);
-    Q_INVOKABLE void rejectPairing(QString pairingId);
+    Q_INVOKABLE void rejectPairing(QString pairingId, QString muteAddress = QString());
     Q_INVOKABLE void unpair(QString uuid);
     Q_INVOKABLE void renameClient(QString uuid, QString name);
     Q_INVOKABLE void setLogin(QString user, QString password);
@@ -96,7 +96,11 @@ private:
     QVariantList m_Pending;
     QVariantList m_Clients;
     QTimer m_Timer;
+    enum { IDLE_INTERVAL = 4000, MUTE_SECONDS = 600 };
+
     QElapsedTimer m_StartRequested;
+    QElapsedTimer m_StopRequested;
+    int m_AgentMisses = 0;
     QNetworkAccessManager m_Nam;
     QPointer<QNetworkReply> m_ClientsReply;
     QPointer<QNetworkReply> m_PendingReply;

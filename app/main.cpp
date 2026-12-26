@@ -1140,6 +1140,7 @@ int main(int argc, char *argv[])
         bool customWindowFrame = false;
 #endif
         engine.rootContext()->setContextProperty("customWindowFrame", customWindowFrame);
+        engine.rootContext()->setContextProperty("uiShotRequested", !qEnvironmentVariableIsEmpty("BOXOLIGHT_UI_SHOT"));
         engine.rootContext()->setContextProperty("sessionDelay", qEnvironmentVariableIntValue("BOXOLIGHT_SESSION_DELAY"));
         HostManager* hostManager = new HostManager(&app);
         engine.rootContext()->setContextProperty("hostManager", hostManager);

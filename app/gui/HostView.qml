@@ -497,7 +497,7 @@ Flickable {
                             primary: false
                             visible: hostView.request !== null
                             text: "Отклонить"
-                            onClicked: hostManager.rejectPairing(hostView.request.id)
+                            onClicked: hostManager.rejectPairing(hostView.request.id, hostView.request.address)
                         }
                     }
 

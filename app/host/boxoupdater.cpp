@@ -152,8 +152,10 @@ void BoxoUpdater::onCheckFinished(QNetworkReply* reply, bool manual)
         return;
     }
 
-#ifdef Q_OS_WIN32
+#if defined(Q_OS_WIN32)
     const QString suffix = "Setup-x64.exe";
+#elif defined(Q_OS_DARWIN)
+    const QString suffix = "macOS.dmg";
 #else
     const QString suffix = "_amd64.deb";
 #endif
@@ -217,6 +219,8 @@ void BoxoUpdater::install()
     QNetworkRequest request(m_AssetUrl);
     request.setRawHeader("User-Agent", "BoxoLight-updater");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    // Half a minute of silence means the download is stuck
+    request.setTransferTimeout(30000);
 
     QNetworkReply* reply = m_Nam.get(request);
     connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
@@ -273,11 +277,28 @@ void BoxoUpdater::runInstaller(const QString& path)
         QSettings().setValue(SER_RESTARTHOST, true);
     }
 
-#ifdef Q_OS_WIN32
+#if defined(Q_OS_WIN32)
     // Silent: asks for administrator rights, replaces the files, starts the program
     if (!QProcess::startDetached(QDir::toNativeSeparators(path), QStringList() << "/S")) {
         QSettings().remove(SER_RESTARTHOST);
         setState(Failed, "Не удалось запустить установщик. Файл лежит здесь: " + QDir::toNativeSeparators(path));
+        return;
+    }
+    // The installer closes us. If we are still here, it didn't work out.
+    QTimer::singleShot(120000, this, [this, path]() {
+        if (m_State == Installing) {
+            QSettings().remove(SER_RESTARTHOST);
+            setState(Failed, "Установщик не завершил работу. Запустите его вручную: " + QDir::toNativeSeparators(path));
+        }
+    });
+#elif defined(Q_OS_DARWIN)
+    // The disk image opens in Finder; the new version is dragged over the old one
+    QSettings().remove(SER_RESTARTHOST);
+    if (QProcess::startDetached("/usr/bin/open", QStringList() << path)) {
+        setState(Failed, "Обновление загружено и открыто. Закройте BoxoLight и перетащите новую версию в «Программы».");
+    }
+    else {
+        setState(Failed, "Обновление загружено: " + path);
     }
 #else
     QString pkexec = QStandardPaths::findExecutable("pkexec");

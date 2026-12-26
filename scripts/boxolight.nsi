@@ -43,10 +43,15 @@ VIAddVersionKey "LegalCopyright" "GPLv3"
 
 ; Stops what may be running from this folder so its files can be replaced
 !macro StopRunning
-    IfFileExists "$INSTDIR\BoxoLight.exe" 0 +2
+    IfFileExists "$INSTDIR\BoxoLight.exe" 0 no_running_copy
         nsExec::Exec '"$INSTDIR\BoxoLight.exe" --host-stop'
-    Sleep 1500
+        Sleep 2500
+    no_running_copy:
     nsExec::Exec 'taskkill /F /IM BoxoLight.exe'
+    ; The streaming service of the previous copy must not outlive it: its files
+    ; are about to be replaced. Only the one that runs from our folder.
+    nsExec::Exec `powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Process sunshine -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force"`
+    Sleep 500
 !macroend
 
 Function .onInit
@@ -103,11 +108,11 @@ Section "BoxoLight"
     nsExec::Exec 'netsh advfirewall firewall delete rule name="BoxoLight Host"'
     nsExec::Exec 'netsh advfirewall firewall add rule name="BoxoLight" dir=in action=allow program="$INSTDIR\BoxoLight.exe" enable=yes profile=any'
     ; The host engine keeps a few files next to itself and runs as the user
-    IfFileExists "$INSTDIR\sunshine\sunshine.exe" 0 +3
+    IfFileExists "$INSTDIR\sunshine\sunshine.exe" 0 no_bundled_host
         CreateDirectory "$INSTDIR\sunshine\config"
         nsExec::Exec 'icacls "$INSTDIR\sunshine\config" /grant *S-1-5-32-545:(OI)(CI)M'
-    IfFileExists "$INSTDIR\sunshine\sunshine.exe" 0 +2
         nsExec::Exec 'netsh advfirewall firewall add rule name="BoxoLight Host" dir=in action=allow program="$INSTDIR\sunshine\sunshine.exe" enable=yes profile=any'
+    no_bundled_host:
 SectionEnd
 
 Section "Uninstall"

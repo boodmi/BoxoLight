@@ -14,9 +14,10 @@ BoxoShell::BoxoShell(QObject* parent)
     : QObject(parent),
       m_Tray(new BoxoTray(this))
 {
+    // Queued: showing the window removes the icon that is telling us this
     connect(m_Tray, &BoxoTray::activated, this, [this]() {
         emit showRequested(QString());
-    });
+    }, Qt::QueuedConnection);
 
     // Quitting asks every window whether it agrees to close. Ours would
     // answer with the "close or tray" question, so it has to know.
@@ -66,6 +67,18 @@ bool BoxoShell::startSession(QString address, int delayMs)
     process.setProgram(QCoreApplication::applicationFilePath());
     process.setArguments(QStringList() << address);
     return process.startDetached();
+}
+
+void BoxoShell::notifyMain(QString what)
+{
+    QLocalSocket socket;
+    socket.connectToServer(serverName());
+    if (socket.waitForConnected(300)) {
+        socket.write("session " + what.toUtf8() + "\n");
+        socket.flush();
+        socket.waitForBytesWritten(500);
+        socket.disconnectFromServer();
+    }
 }
 
 void BoxoShell::showMainWindow()
@@ -150,6 +163,9 @@ bool BoxoShell::handOverToRunningInstance(const QString& address)
                     QString line = QString::fromUtf8(client->readLine()).trimmed();
                     if (line.startsWith("show")) {
                         emit showRequested(line.mid(4).trimmed());
+                    }
+                    else if (line.startsWith("session ")) {
+                        emit sessionNotice(line.mid(8).trimmed());
                     }
                 }
             });

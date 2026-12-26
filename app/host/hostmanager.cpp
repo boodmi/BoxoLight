@@ -21,7 +21,7 @@ HostManager::HostManager(QObject* parent)
     : QObject(parent)
 {
     connect(&m_Timer, &QTimer::timeout, this, &HostManager::refresh);
-    m_Timer.start(15000);
+    m_Timer.start(IDLE_INTERVAL);
 
     // Don't slow the start of the UI down
     QTimer::singleShot(300, this, &HostManager::refresh);
@@ -54,7 +54,7 @@ void HostManager::setActive(bool active)
 {
     if (m_Active != active) {
         m_Active = active;
-        m_Timer.start(active ? 1500 : 15000);
+        m_Timer.start(active ? 1500 : IDLE_INTERVAL);
         emit activeChanged();
         if (active) {
             refresh();
@@ -84,6 +84,7 @@ void HostManager::setState(State state, const QString& error)
 
 void HostManager::start()
 {
+    m_StopRequested.invalidate();
     if (!HostConfig::startAgent()) {
         setState(Failed, "Не удалось запустить фоновый процесс BoxoLight.");
         return;
@@ -97,7 +98,12 @@ void HostManager::stop()
 {
     HostConfig::agentCommand("quit", 1000);
     m_StartRequested.invalidate();
+    // The service needs a few seconds to go away; it is not somebody else's meanwhile
+    m_StopRequested.start();
+    setState(Stopped);
     QTimer::singleShot(600, this, &HostManager::refresh);
+    QTimer::singleShot(3000, this, &HostManager::refresh);
+    QTimer::singleShot(8500, this, &HostManager::refresh);
 }
 
 void HostManager::refresh()
@@ -144,6 +150,21 @@ void HostManager::refresh()
         else {
             setState(Stopped);
         }
+        return;
+    }
+
+    if (m_StopRequested.isValid() && m_StopRequested.elapsed() < 8000 && !m_AgentRunning) {
+        // Switched off a moment ago and still closing
+        setState(Stopped);
+        return;
+    }
+
+    // An agent that is busy (or closing) doesn't answer for a moment. That
+    // alone doesn't make the Sunshine here somebody else's.
+    if (m_AgentRunning) {
+        m_AgentMisses = 0;
+    }
+    else if (!m_External && ++m_AgentMisses < 3) {
         return;
     }
 
@@ -218,7 +239,7 @@ void HostManager::requestLists()
                 return;
             }
             if (status != 200) {
-                if (m_State != Running) {
+                if (m_State != Running && !(m_StopRequested.isValid() && m_StopRequested.elapsed() < 10000)) {
                     // The web server comes up a little later than the rest
                     setState(Starting);
                 }
@@ -241,7 +262,12 @@ void HostManager::requestLists()
                 m_Clients = clients;
                 emit clientsChanged();
             }
+            bool wasRunning = m_State == Running;
             setState(Running);
+            if (!wasRunning) {
+                // Whoever is waiting for an answer should be shown right away
+                QTimer::singleShot(0, this, &HostManager::requestLists);
+            }
         });
     }
 
@@ -266,7 +292,11 @@ void HostManager::requestLists()
                 QVariantMap pairing;
                 pairing["id"] = value["id"].toString();
                 pairing["name"] = value["name"].toString();
-                pairing["address"] = value["address"].toString();
+                pairing["address"] = HostConfig::plainAddress(value["address"].toString());
+                if (!m_External && HostConfig::addressMuted(value["address"].toString())) {
+                    // The agent is about to turn it away
+                    continue;
+                }
                 pending.append(pairing);
             }
 
@@ -302,8 +332,13 @@ void HostManager::submitPin(QString pairingId, QString pin, QString name)
     });
 }
 
-void HostManager::rejectPairing(QString pairingId)
+void HostManager::rejectPairing(QString pairingId, QString muteAddress)
 {
+    if (!muteAddress.isEmpty()) {
+        // Whoever keeps asking from there won't be shown for a while
+        HostConfig::muteAddress(muteAddress, MUTE_SECONDS);
+    }
+
     QJsonObject body;
     body["pairing_id"] = pairingId;
     QNetworkReply* reply = api("DELETE", "/api/pin", body);

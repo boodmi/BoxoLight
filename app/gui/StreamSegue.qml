@@ -1,6 +1,6 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
-import QtQuick.Window 2.2
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Window
 
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
@@ -57,7 +57,10 @@ Item {
         stageLabel.visible = true
 
         // Show the Qt window again to show quit status
-        window.visible = true
+        // (a window of one connection just goes away)
+        if (!window.sessionMode) {
+            window.visible = true
+        }
     }
 
     function sessionFinished(portTestResult)
@@ -79,8 +82,11 @@ Item {
             Qt.quit()
         }
         else {
-            // Show the Qt window again after streaming
-            window.visible = true
+            // Show the Qt window again after streaming (a window of one
+            // connection has nothing to show but an error)
+            if (!window.sessionMode || streamSegueErrorDialog.text) {
+                window.visible = true
+            }
 
             // Display any launch errors. We do this after
             // the Qt UI is visible again to prevent losing

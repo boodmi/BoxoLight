@@ -3,6 +3,10 @@
 #include "computerseeker.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/session.h"
+#include "identitymanager.h"
+#include "host/boxoshell.h"
+#include "host/clipsync.h"
+#include "host/hostconfig.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -26,6 +30,7 @@
 
 #define COMPUTER_SEEK_TIMEOUT 15000
 #define APP_SEEK_TIMEOUT 15000
+#define HANDOVER_TIMEOUT 20000
 
 QuickConnect::QuickConnect(QObject* parent)
     : QObject(parent),
@@ -234,6 +239,8 @@ void QuickConnect::fail(QString text)
     }
 
     m_Computer.reset();
+    m_HandedOver = false;
+    m_Attempt++;
     m_ErrorText = text;
     setState(Failed);
 }
@@ -255,9 +262,18 @@ void QuickConnect::cancel()
     }
 
     m_Computer.reset();
+    m_HandedOver = false;
+    m_Attempt++;
     m_ErrorText.clear();
     m_Pin.clear();
     setState(Idle);
+}
+
+void QuickConnect::sessionAppeared()
+{
+    if (m_HandedOver) {
+        cancel();
+    }
 }
 
 void QuickConnect::connectTo(ComputerManager* manager, QString address)
@@ -285,6 +301,8 @@ void QuickConnect::connectTo(ComputerManager* manager, QString address)
     m_ErrorText.clear();
     m_Pin.clear();
     m_Computer.reset();
+    m_HandedOver = false;
+    m_Attempt++;
     setState(Connecting);
 
     startSeeking();
@@ -318,7 +336,8 @@ void QuickConnect::probeKnownHost()
     for (const QSharedPointer<NvComputer>& computer : computers) {
         const auto addresses = computer->uniqueAddresses();
         for (const NvAddress& known : addresses) {
-            if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0) {
+            if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0 &&
+                    known.port() == target.port()) {
                 QReadLocker lock(&computer->lock);
                 knownUuid = computer->uuid;
             }
@@ -328,9 +347,15 @@ void QuickConnect::probeKnownHost()
         return;
     }
 
+    // Hosts are told apart by the key of their certificate now ("spki-...").
+    // Whoever answers a plain question can't be compared with that, only
+    // with the identifiers of old.
+    bool comparable = !knownUuid.startsWith("spki-", Qt::CaseInsensitive);
+
     QPointer<QuickConnect> self(this);
     QString address = m_Address;
-    QThreadPool::globalInstance()->start([self, address, target, knownUuid]() {
+    quint64 attempt = m_Attempt;
+    QThreadPool::globalInstance()->start([self, address, target, knownUuid, comparable, attempt]() {
         QString answeredUuid;
         try {
             NvHTTP http(target, 0, QSslCertificate(), false);
@@ -339,23 +364,47 @@ void QuickConnect::probeKnownHost()
             // Nobody there. The regular flow reports that.
         }
 
-        QMetaObject::invokeMethod(qApp, [self, address, knownUuid, answeredUuid]() {
-            if (self.isNull() || self->m_State != Connecting || self->m_Address != address ||
-                    self->m_Manager.isNull() || answeredUuid.isEmpty() ||
-                    answeredUuid.compare(knownUuid, Qt::CaseInsensitive) == 0) {
+        QMetaObject::invokeMethod(qApp, [self, address, target, knownUuid, answeredUuid, comparable, attempt]() {
+            if (self.isNull() || self->m_State != Connecting || self->m_Attempt != attempt ||
+                    self->m_Manager.isNull() || answeredUuid.isEmpty()) {
                 return;
             }
 
-            qInfo() << "QuickConnect: another host answers at" << address << "- forgetting the old one";
+            auto startOver = [self, address, target, attempt]() {
+                if (self.isNull() || self->m_State != Connecting || self->m_Attempt != attempt ||
+                        self->m_Manager.isNull() || self->m_Seeker == nullptr) {
+                    return;
+                }
 
-            self->stopSeeking();
-            const auto computers = self->m_Manager->getComputers();
-            for (const QSharedPointer<NvComputer>& computer : computers) {
-                if (computer->uuid.compare(knownUuid, Qt::CaseInsensitive) == 0) {
-                    self->m_Manager->deleteHost(computer);
+                qInfo() << "QuickConnect: another host answers at" << address << "- forgetting the old one";
+
+                self->stopSeeking();
+                // The seeker we have just dropped was polling
+                self->m_Manager->stopPollingAsync();
+                const auto computers = self->m_Manager->getComputers();
+                for (const QSharedPointer<NvComputer>& computer : computers) {
+                    const auto addresses = computer->uniqueAddresses();
+                    for (const NvAddress& known : addresses) {
+                        if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0 &&
+                                known.port() == target.port()) {
+                            self->m_Manager->deleteHost(computer);
+                            break;
+                        }
+                    }
+                }
+                self->startSeeking();
+            };
+
+            if (comparable) {
+                if (answeredUuid.compare(knownUuid, Qt::CaseInsensitive) != 0) {
+                    startOver();
                 }
             }
-            self->startSeeking();
+            else {
+                // Somebody answers at the address, so the host we remember
+                // should show up in a moment. If it doesn't, it isn't it.
+                QTimer::singleShot(7000, self.data(), startOver);
+            }
         }, Qt::QueuedConnection);
     });
 }
@@ -410,6 +459,31 @@ void QuickConnect::beginPairing()
         return;
     }
 
+    // The host may remember this device from a pairing we have lost, or hold
+    // a request of ours nobody answered. Either makes it refuse a new one, so
+    // its BoxoLight is asked to forget both first. (This used to end with
+    // "revoke the device on the host and enter the code again".)
+    NvAddress address;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        address = m_Computer->activeAddress;
+    }
+
+    // The state doesn't change yet: the screen keeps saying "connecting"
+    quint64 attempt = m_Attempt;
+    QPointer<QuickConnect> self(this);
+    ClipLink::forgetDevice(address.address(), HostConfig::clipPortForHttpPort(address.port()),
+                           IdentityManager::get()->getCertificate(),
+                           IdentityManager::get()->getPrivateKey(),
+                           this, [self, attempt]() {
+        if (self && self->m_Attempt == attempt && self->m_State == Connecting && self->m_Computer) {
+            self->startPairing();
+        }
+    });
+}
+
+void QuickConnect::startPairing()
+{
     m_Pin = m_Manager->generatePinString();
     m_PendingPairComputer = m_Computer;
     m_PendingPairPin = m_Pin;
@@ -440,8 +514,8 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
             // Sunshine answers like this while a request from an earlier attempt
             // (for example from before the app was closed) is still waiting for its PIN.
             error = tr("Тот компьютер отклонил запрос на подключение.") + "\n" +
-                    tr("Скорее всего, на компьютере осталась заявка от прошлой попытки. "
-                       "Подождите несколько минут или выключите и включите там «Этот компьютер», затем подключитесь снова.");
+                    tr("Возможно, там нажали «Отклонить» — тогда запросы с этого адреса не принимаются 10 минут. "
+                       "Иначе просто попробуйте ещё раз.");
         }
         fail(error);
         return;
@@ -454,6 +528,23 @@ void QuickConnect::beginLaunch()
 {
     setState(Starting);
 
+    if (!BoxoShell::sessionMode()) {
+        // The main window only gets the host ready (finds it, pairs with it).
+        // The desktop opens in a window - a process - of its own, which must
+        // find the pairing saved.
+        QString address = m_Address;
+        m_Computer.reset();
+        m_Manager->flushHosts();
+        if (!BoxoShell::startSession(address)) {
+            fail(tr("Не удалось открыть окно подключения."));
+            return;
+        }
+        // Until that window tells it is there (sessionAppeared)
+        m_HandedOver = true;
+        m_Timeout.start(HANDOVER_TIMEOUT);
+        return;
+    }
+
     if (!tryLaunch()) {
         // The app list is fetched by the polling thread once we are paired
         m_Manager->startPolling();
@@ -464,7 +555,7 @@ void QuickConnect::beginLaunch()
 
 void QuickConnect::onComputerUpdated(QSharedPointer<NvComputer> computer)
 {
-    if (m_State == Starting && computer == m_Computer) {
+    if (m_State == Starting && !m_HandedOver && computer == m_Computer) {
         tryLaunch();
     }
 }
@@ -542,6 +633,9 @@ void QuickConnect::onTimeout()
         m_ErrorText = tr("Компьютер %1 не отвечает.").arg(m_Address) + "\n" +
                       tr("Проверьте адрес и убедитесь, что на том компьютере в BoxoLight включён «Этот компьютер».");
         setState(Failed);
+    }
+    else if (m_State == Starting && m_HandedOver) {
+        cancel();
     }
     else if (m_State == Starting) {
         fail(tr("Не удалось получить список приложений с %1.").arg(m_HostName));

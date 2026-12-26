@@ -131,12 +131,23 @@ QPoint BoxoBubble::toPixels(int windowX, int windowY) const
                   qRound((double)windowY * m_ViewHeight / h));
 }
 
+// Where the logo goes inside the square of the button: full height, centered
+QRectF BoxoBubble::logoArea() const
+{
+    qreal width = m_Logo.isNull() ? m_Diameter : (qreal)m_Diameter * m_Logo.width() / m_Logo.height();
+    return QRectF(m_Pos.x() + (m_Diameter - width) / 2.0, m_Pos.y(), width, m_Diameter);
+}
+
 bool BoxoBubble::hitBubble(const QPoint& p) const
 {
-    double r = m_Diameter / 2.0;
-    double dx = p.x() - (m_Pos.x() + r);
-    double dy = p.y() - (m_Pos.y() + r);
-    return dx * dx + dy * dy <= r * r;
+    // The shape of the logo: a hexagon standing on its corner
+    QRectF area = logoArea();
+    if (!area.contains(p)) {
+        return false;
+    }
+    double dx = qAbs(p.x() - area.center().x()) / (area.width() / 2.0);
+    double dy = qAbs(p.y() - area.center().y()) / (area.height() / 2.0);
+    return dy <= 1.0 - dx / 2.0;
 }
 
 int BoxoBubble::hitMenuItem(const QPoint& p) const
@@ -404,48 +415,25 @@ void BoxoBubble::render()
 
         p.setOpacity((active ? m_Preferences->bubbleHoverOpacity : m_Preferences->bubbleIdleOpacity) / 100.0);
 
-        qreal ring = qMax(1.5, m_Diameter / 28.0);
-        QRectF circle = QRectF(bubbleRect).adjusted(ring, ring, -ring, -ring);
-        if (m_ButtonVisible) {
-            // A hexagon standing on its corner, like the logo inside it
-            QPainterPath hexagon;
-            QPointF center = circle.center();
-            qreal radius = circle.width() / 2;
-            for (int i = 0; i < 6; i++) {
-                qreal angle = (60.0 * i - 90.0) * 3.14159265358979 / 180.0;
-                QPointF corner(center.x() + radius * qCos(angle), center.y() + radius * qSin(angle));
-                if (i == 0) {
-                    hexagon.moveTo(corner);
-                }
-                else {
-                    hexagon.lineTo(corner);
-                }
+        // The button is the logo itself: the same six-sided shape with soft
+        // corners, edge to edge, nothing around it.
+        QRectF logoRect = logoArea();
+        if (m_ButtonVisible && !m_Logo.isNull()) {
+            QSize size = logoRect.size().toSize();
+            if (m_LogoScaled.size() != size) {
+                m_LogoScaled = m_Logo.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             }
-            hexagon.closeSubpath();
-
-            QPen outline(active ? k_Accent : k_Ice, ring);
-            outline.setJoinStyle(Qt::RoundJoin);
-            p.setPen(outline);
-            p.setBrush(k_Navy);
-            p.drawPath(hexagon);
+            p.drawImage(logoRect.topLeft(), m_LogoScaled);
         }
 
         if (m_ButtonVisible && m_Pinned) {
-            // A small lock-like dot: the button doesn't move
-            qreal d = qMax(6.0, m_Diameter * 0.2);
-            QRectF dot(bubbleRect.right() - d - m_Diameter * 0.06, bubbleRect.top() + m_Diameter * 0.16, d, d);
+            // A small dot on the upper right side: the button doesn't move
+            qreal r = m_Diameter / 2.0;
+            qreal d = qMax(5.0, m_Diameter * 0.13);
+            QPointF center(bubbleRect.left() + r + 0.29 * r, bubbleRect.top() + r - 0.50 * r);
             p.setPen(QPen(k_Navy, qMax(1.0, d / 6)));
             p.setBrush(k_Accent);
-            p.drawEllipse(dot);
-        }
-
-        if (m_ButtonVisible && !m_Logo.isNull()) {
-            qreal logoHeight = m_Diameter * 0.6;
-            qreal logoWidth = logoHeight * m_Logo.width() / m_Logo.height();
-            QRectF target(bubbleRect.center().x() + 0.5 - logoWidth / 2,
-                          bubbleRect.center().y() + 0.5 - logoHeight / 2,
-                          logoWidth, logoHeight);
-            p.drawImage(target, m_Logo);
+            p.drawEllipse(center, d / 2, d / 2);
         }
 
         p.setOpacity(1.0);

@@ -591,5 +591,26 @@ win32 {
         QMAKE_LFLAGS += /MANIFEST:embed /MANIFESTINPUT:$${PWD}/BoxoLight.exe.manifest
     }
 }
+macx {
+    # Info.plist with the version filled in
+    system(sed -e 's/VERSION/$$cat(version.txt)/g' $$PWD/Info.plist > $$OUT_PWD/Info.plist)
+
+    QMAKE_INFO_PLIST = $$OUT_PWD/Info.plist
+
+    APP_BUNDLE_RESOURCES.files = boxolight.icns
+    APP_BUNDLE_RESOURCES.path = Contents/Resources
+
+    QMAKE_BUNDLE_DATA += APP_BUNDLE_RESOURCES
+
+    !disable-prebuilts {
+        APP_BUNDLE_FRAMEWORKS.files = $$files(../libs/mac/Frameworks/*.framework, true) $$files(../libs/mac/lib/*.dylib, true)
+        APP_BUNDLE_FRAMEWORKS.path = Contents/Frameworks
+
+        QMAKE_BUNDLE_DATA += APP_BUNDLE_FRAMEWORKS
+
+        QMAKE_RPATHDIR += @executable_path/../Frameworks
+    }
+}
+
 VERSION = "$$cat(version.txt)"
 DEFINES += VERSION_STR=\\\"$$cat(version.txt)\\\"
