@@ -10,6 +10,9 @@
         <file>gui/RenameDialog.qml</file>
         <file>gui/NavButton.qml</file>
         <file>gui/PinInput.qml</file>
+        <file>gui/PromptWindow.qml</file>
+        <file>gui/SecurityView.qml</file>
+        <file>gui/TabChip.qml</file>
         <file>gui/AppView.qml</file>
         <file>gui/SettingsView.qml</file>
         <file>gui/StreamSegue.qml</file>

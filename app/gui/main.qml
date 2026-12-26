@@ -323,7 +323,7 @@ ApplicationWindow {
                 visible: Qt.platform.os !== "osx"
                 iconSource: "qrc:/res/nav_host.svg"
                 selected: toolBar.page === "host"
-                badge: hostManager.pendingPairings.length > 0
+                badge: (hostManager.external && hostManager.pendingPairings.length > 0) || hostManager.sessionActive
                 onClicked: showPage("host")
             }
 
@@ -392,6 +392,28 @@ ApplicationWindow {
         text: "Настройки"
         font.pointSize: 20
         font.bold: true
+    }
+
+    // The sections of the settings
+    property int settingsSection: 0
+
+    Row {
+        visible: pageTitle.visible
+        anchors.left: pageTitle.right
+        anchors.leftMargin: 26
+        anchors.verticalCenter: pageTitle.verticalCenter
+        spacing: 6
+
+        Repeater {
+            model: Qt.platform.os === "osx" ? ["Изображение", "Звук и ввод", "Программа"]
+                                            : ["Изображение", "Звук и ввод", "Программа", "Безопасность"]
+
+            TabChip {
+                text: modelData
+                selected: window.settingsSection === index
+                onClicked: window.settingsSection = index
+            }
+        }
     }
 
     // --- Our own window frame (Linux) ---
@@ -518,7 +540,25 @@ ApplicationWindow {
     Timer {
         id: pageTimer
         interval: 600
-        onTriggered: showPage(initialPage)
+        // "settings", or "settings:3:400" - the section and how far it is scrolled
+        onTriggered: {
+            var parts = initialPage.split(":")
+            if (parts.length > 1) {
+                window.settingsSection = parseInt(parts[1])
+            }
+            showPage(parts[0])
+            if (parts.length > 2) {
+                scrollTimer.offset = parseInt(parts[2])
+                scrollTimer.start()
+            }
+        }
+    }
+
+    Timer {
+        id: scrollTimer
+        property int offset: 0
+        interval: 900
+        onTriggered: stackView.currentItem.contentY = offset
     }
 
     // BoxoLight: closing the window. Asked once; the answer is kept and can be
@@ -602,10 +642,12 @@ ApplicationWindow {
     // The code shown on the device that asks is what lets it in: nobody gets
     // access by a click alone, however many requests they send.
     function checkRequests() {
+        // Only with a Sunshine that somebody else runs here. Ours is asked
+        // by the agent, which shows a window of its own in the corner.
         if (sessionMode) {
             return
         }
-        var pending = hostManager.pendingPairings
+        var pending = hostManager.external ? hostManager.pendingPairings : []
         if (pending.length === 0) {
             if (requestDialog.visible) {
                 requestDialog.close()

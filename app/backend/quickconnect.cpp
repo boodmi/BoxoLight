@@ -7,6 +7,10 @@
 #include "host/boxoshell.h"
 #include "host/clipsync.h"
 #include "host/hostconfig.h"
+#include "host/authclient.h"
+
+#include <QFile>
+#include <QTimer>
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -202,7 +206,7 @@ QString QuickConnect::lastAddress() const
 void QuickConnect::setState(State state)
 {
     m_State = state;
-    qInfo() << "QuickConnect:" << state << m_HostName << m_ErrorText << (state == Pairing ? m_Pin : QString());
+    qInfo() << "QuickConnect:" << state << m_HostName << m_ErrorText << (state == Pairing ? m_Pin : QString()) << m_AuthKinds << m_AuthWait << m_AuthError << m_SilentPairing;
     emit stateChanged();
 }
 
@@ -241,6 +245,7 @@ void QuickConnect::fail(QString text)
     m_Computer.reset();
     m_HandedOver = false;
     m_Attempt++;
+    dropAuth();
     m_ErrorText = text;
     setState(Failed);
 }
@@ -264,9 +269,32 @@ void QuickConnect::cancel()
     m_Computer.reset();
     m_HandedOver = false;
     m_Attempt++;
+    dropAuth();
     m_ErrorText.clear();
     m_Pin.clear();
     setState(Idle);
+}
+
+void QuickConnect::dropAuth()
+{
+    if (m_Auth != nullptr) {
+        m_Auth->disconnect(this);
+        m_Auth->deleteLater();
+        m_Auth = nullptr;
+    }
+    m_AuthKinds.clear();
+    m_AuthWait = false;
+    m_AuthError.clear();
+    m_SilentPairing = false;
+}
+
+void QuickConnect::submitAuth(QString kind, QString text)
+{
+    if (m_State == Authorizing && m_Auth != nullptr && !text.trimmed().isEmpty()) {
+        m_AuthError.clear();
+        emit stateChanged();
+        m_Auth->submit(kind, text);
+    }
 }
 
 void QuickConnect::sessionAppeared()
@@ -303,6 +331,7 @@ void QuickConnect::connectTo(ComputerManager* manager, QString address)
     m_Computer.reset();
     m_HandedOver = false;
     m_Attempt++;
+    dropAuth();
     setState(Connecting);
 
     startSeeking();
@@ -459,17 +488,113 @@ void QuickConnect::beginPairing()
         return;
     }
 
-    // The host may remember this device from a pairing we have lost, or hold
-    // a request of ours nobody answered. Either makes it refuse a new one, so
-    // its BoxoLight is asked to forget both first. (This used to end with
-    // "revoke the device on the host and enter the code again".)
+    // Ask the BoxoLight on the host to let us in. It asks its user, or wants
+    // the code from its screen, a password or an authenticator code - or
+    // just opens the door to a trusted device.
     NvAddress address;
     {
         QReadLocker lock(&m_Computer->lock);
         address = m_Computer->activeAddress;
     }
 
-    // The state doesn't change yet: the screen keeps saying "connecting"
+    dropAuth();
+    m_Auth = new AuthClient(this);
+
+    connect(m_Auth, &AuthClient::legacy, this, [this]() {
+        // A plain Sunshine, or a BoxoLight before 1.2: the code is shown here
+        if (m_State == Connecting && m_Computer) {
+            dropAuth();
+            legacyPairing();
+        }
+    });
+    connect(m_Auth, &AuthClient::challenged, this, [this]() {
+        if (m_State == Connecting || m_State == Authorizing) {
+            m_AuthKinds = m_Auth->kinds();
+            m_AuthWait = m_Auth->waitsForUser();
+            setState(Authorizing);
+
+            // For the tests: what a person would type comes from a file ("code 123456")
+            QString script = qEnvironmentVariable("BOXOLIGHT_AUTH_FILE");
+            if (!script.isEmpty() && m_Auth->findChild<QTimer*>("script") == nullptr) {
+                QTimer* timer = new QTimer(m_Auth);
+                timer->setObjectName("script");
+                connect(timer, &QTimer::timeout, this, [this, script]() {
+                    QFile file(script);
+                    if (m_State == Authorizing && file.open(QIODevice::ReadOnly)) {
+                        QStringList words = QString::fromUtf8(file.readAll()).simplified().split(' ');
+                        file.close();
+                        file.remove();
+                        if (words.size() == 2) {
+                            qInfo() << "QuickConnect: scripted" << words[0];
+                            submitAuth(words[0], words[1]);
+                        }
+                    }
+                });
+                timer->start(300);
+            }
+        }
+    });
+    connect(m_Auth, &AuthClient::wrong, this, [this](QString kind) {
+        if (m_State == Authorizing) {
+            m_AuthError = kind == "password" ? tr("Пароль не подошёл.") : tr("Код не подошёл.");
+            emit stateChanged();
+        }
+    });
+    connect(m_Auth, &AuthClient::granted, this, [this]() {
+        if ((m_State == Connecting || m_State == Authorizing) && m_Computer) {
+            // The engine's own pairing still has to happen, but its number
+            // goes to the host by itself
+            m_SilentPairing = true;
+            m_PendingPairComputer.reset();
+            m_PendingPairPin.clear();
+            startPairing();
+            m_Auth->sendPin(m_Pin);
+        }
+    });
+    connect(m_Auth, &AuthClient::denied, this, [this](QString reason) {
+        if (m_State != Connecting && m_State != Authorizing) {
+            return;
+        }
+        QString text;
+        if (reason == "declined") {
+            text = tr("На том компьютере подключение отклонили.");
+        }
+        else if (reason == "muted") {
+            text = tr("На том компьютере запрос отклонили. Новые запросы с этого адреса он пока не принимает — попробуйте позже.");
+        }
+        else if (reason == "timeout") {
+            text = tr("На том компьютере никто не ответил на запрос.");
+        }
+        else if (reason == "busy") {
+            text = tr("Тот компьютер сейчас отвечает на другие запросы. Попробуйте через минуту.");
+        }
+        else if (reason == "attempts" || reason == "locked") {
+            text = tr("Слишком много неверных попыток. Попробуйте позже.");
+        }
+        else if (reason == "nomethod") {
+            text = tr("Для этого устройства на том компьютере выбран отдельный способ входа, но он не настроен.");
+        }
+        else {
+            text = tr("Соединение с тем компьютером прервалось.");
+        }
+        fail(text);
+    });
+
+    m_Auth->start(address.address(), HostConfig::clipPortForHttpPort(address.port()),
+                  IdentityManager::get()->getCertificate(), IdentityManager::get()->getPrivateKey());
+}
+
+void QuickConnect::legacyPairing()
+{
+    // The host may remember this device from a pairing we have lost, or hold
+    // a request of ours nobody answered. Either makes it refuse a new one, so
+    // its BoxoLight is asked to forget both first.
+    NvAddress address;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        address = m_Computer->activeAddress;
+    }
+
     quint64 attempt = m_Attempt;
     QPointer<QuickConnect> self(this);
     ClipLink::forgetDevice(address.address(), HostConfig::clipPortForHttpPort(address.port()),
@@ -508,6 +633,12 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
     }
 
     m_Pin.clear();
+    bool silent = m_SilentPairing;
+    dropAuth();
+    if (silent && !error.isEmpty()) {
+        fail(tr("Тот компьютер разрешил подключение, но открыть его не удалось. Попробуйте ещё раз."));
+        return;
+    }
 
     if (!error.isEmpty()) {
         if (rejectedImmediately) {

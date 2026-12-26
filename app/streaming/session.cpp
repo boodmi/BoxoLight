@@ -2099,9 +2099,12 @@ void Session::exec()
 
     // BoxoLight: shared clipboard (text, pictures, files) with the agent on the
     // host. If the host is a plain Sunshine, nothing answers and nothing happens.
+    // The connection is kept even with the clipboard switched off: by it the
+    // host knows that the session is on, and files are dropped through it.
     std::unique_ptr<ClipLink> clip;
-    if (m_Preferences->clipboardSync) {
+    {
         clip = std::make_unique<ClipLink>();
+        clip->setShareClipboard(m_Preferences->clipboardSync);
         clip->startClient(m_Computer->activeAddress.address(),
                           HostConfig::clipPortForHttpPort(m_Computer->activeAddress.port()),
                           IdentityManager::get()->getCertificate(),

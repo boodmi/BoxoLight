@@ -90,10 +90,22 @@ public slots:
     // The request to forget a device was dealt with: tell it so
     void finishForget(quint64 id);
 
+    // Answer a device that asks to be let in (see guestMessage)
+    void guestSend(quint64 id, QJsonObject message, bool close);
+
+    // Client side: whether what is copied is shared at all
+    void setShareClipboard(bool share) { m_ShareClipboard = share; }
+
 signals:
     // A device (its certificate, PEM) is about to pair again and asks to have
     // its old pairing and unanswered requests removed. "known" - it is paired.
     void forgetRequested(quint64 id, QByteArray certPem, QString address, bool known);
+    // A device, paired or not, asks to be let in ("auth") and talks to
+    // whoever decides. The certificate is the one it proved to own.
+    void guestMessage(quint64 id, QJsonObject message, QByteArray certPem, QString address);
+    void guestClosed(quint64 id);
+    // The device of the session that has just connected
+    void linkPeer(QByteArray certPem, QString address);
     void offerReceived(QJsonObject header, QByteArray payload);
     void linkChanged(bool up);
     void dropReceived(QString directory, int count);
@@ -123,6 +135,14 @@ private:
     };
     enum { MAX_STRANGERS = 6 };
 
+    struct Guest {
+        QSslSocket* socket;
+        QByteArray buffer;
+    };
+    enum { MAX_GUESTS = 12, MAX_GUESTS_PER_ADDRESS = 3 };
+
+    void onGuestRead(quint64 id);
+    void closeGuest(quint64 id);
     void onKnock(QSslSocket* socket, bool timedOut);
     void closeKnock(QSslSocket* socket);
     void processBuffer();
@@ -159,6 +179,8 @@ private:
     QString m_StatePath;
     QVector<Knock> m_Knocks;
     QHash<quint64, QSslSocket*> m_Forgets;
+    QHash<quint64, Guest> m_Guests;
+    bool m_ShareClipboard = true;
     quint64 m_ForgetSeq = 0;
     bool m_FetchActive = false;
 
@@ -212,6 +234,11 @@ public:
 
     // Server side: answer to forgetRequested()
     void finishForget(quint64 id);
+    // Server side: answer to guestMessage()
+    void guestSend(quint64 id, QJsonObject message, bool close = false);
+    // Client side: keep the connection (the host tells the session by it)
+    // but don't share what is copied
+    void setShareClipboard(bool share);
     // Client side, before pairing; "done" is called on the thread of "context"
     static void forgetDevice(QString host, int port, QByteArray certPem, QByteArray keyPem,
                              QObject* context, std::function<void()> done);
@@ -241,6 +268,10 @@ signals:
     void dropReceived(QString directory, int count);
     void dropSent(bool ok);
     void forgetRequested(quint64 id, QByteArray certPem, QString address, bool known);
+    void guestMessage(quint64 id, QJsonObject message, QByteArray certPem, QString address);
+    void guestClosed(quint64 id);
+    void linkPeer(QByteArray certPem, QString address);
+    void linkChanged(bool up);
 
 private slots:
     void onCommandReceived(QString command);
@@ -255,6 +286,7 @@ private:
     ClipFetchState m_Fetch;
     bool m_Up = false;
     bool m_IsServer = false;
+    bool m_ShareClipboard = true;
     QString m_LastText;
     QImage m_LastImage;
     QTimer* m_TestTimer = nullptr;

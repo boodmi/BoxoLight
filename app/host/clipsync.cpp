@@ -141,6 +141,9 @@ void ClipWorker::stop()
         m_ReconnectTimer = nullptr;
     }
     dropSocket();
+    while (!m_Guests.isEmpty()) {
+        closeGuest(m_Guests.begin().key());
+    }
     while (!m_Knocks.isEmpty()) {
         closeKnock(m_Knocks.first().socket);
     }
@@ -266,6 +269,30 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
         return;
     }
 
+    if (type == "auth") {
+        int total = m_Guests.size();
+        int sameAddress = 0;
+        for (const Guest& guest : std::as_const(m_Guests)) {
+            sameAddress += guest.socket->peerAddress() == socket->peerAddress() ? 1 : 0;
+        }
+        m_Knocks.removeAt(index);
+        socket->disconnect(this);
+        if (total >= MAX_GUESTS || sameAddress >= MAX_GUESTS_PER_ADDRESS) {
+            socket->abort();
+            socket->deleteLater();
+            return;
+        }
+
+        quint64 id = ++m_ForgetSeq;
+        m_Guests[id] = { socket, QByteArray() };
+        connect(socket, &QSslSocket::readyRead, this, [this, id]() { onGuestRead(id); });
+        connect(socket, &QSslSocket::disconnected, this, [this, id]() { closeGuest(id); });
+        // Nobody takes longer than this to answer a request
+        QTimer::singleShot(200000, socket, [this, id]() { closeGuest(id); });
+        onGuestRead(id);
+        return;
+    }
+
     if (type == "forget") {
         if (m_Knocks[index].asked) {
             return;
@@ -297,6 +324,7 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
     }
 
     qInfo() << "Clipboard: connected" << socket->peerAddress().toString();
+    emit linkPeer(socket->peerCertificate().toPem(), socket->peerAddress().toString());
 
     // One controlling device at a time: the newest wins. The previous
     // one is told so and doesn't come back to fight for the place.
@@ -320,6 +348,76 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
     if (m_Socket == socket) {
         m_Buffer += socket->readAll();
         processBuffer();
+    }
+}
+
+void ClipWorker::onGuestRead(quint64 id)
+{
+    auto it = m_Guests.find(id);
+    if (it == m_Guests.end()) {
+        return;
+    }
+    QSslSocket* socket = it->socket;
+    it->buffer += socket->readAll();
+
+    for (;;) {
+        it = m_Guests.find(id);
+        if (it == m_Guests.end() || it->buffer.size() < 8) {
+            return;
+        }
+        quint32 headerSize = qFromBigEndian<quint32>(it->buffer.constData());
+        quint32 payloadSize = qFromBigEndian<quint32>(it->buffer.constData() + 4);
+        if (headerSize > 4096 || payloadSize != 0) {
+            closeGuest(id);
+            return;
+        }
+        if (it->buffer.size() < 8 + (qsizetype)headerSize) {
+            return;
+        }
+        QJsonObject message = QJsonDocument::fromJson(it->buffer.mid(8, headerSize)).object();
+        it->buffer.remove(0, 8 + headerSize);
+        emit guestMessage(id, message, socket->peerCertificate().toPem(), socket->peerAddress().toString());
+    }
+}
+
+void ClipWorker::closeGuest(quint64 id)
+{
+    auto it = m_Guests.find(id);
+    if (it == m_Guests.end()) {
+        return;
+    }
+    QSslSocket* socket = it->socket;
+    m_Guests.erase(it);
+    socket->disconnect(this);
+    socket->abort();
+    socket->deleteLater();
+    emit guestClosed(id);
+}
+
+void ClipWorker::guestSend(quint64 id, QJsonObject message, bool close)
+{
+    auto it = m_Guests.find(id);
+    if (it == m_Guests.end()) {
+        return;
+    }
+    QSslSocket* socket = it->socket;
+
+    QByteArray header = QJsonDocument(message).toJson(QJsonDocument::Compact);
+    char sizes[8];
+    qToBigEndian<quint32>((quint32)header.size(), sizes);
+    qToBigEndian<quint32>(0, sizes + 4);
+    socket->write(sizes, sizeof(sizes));
+    socket->write(header);
+    socket->flush();
+
+    if (close) {
+        // Let it read the answer first
+        m_Guests.erase(it);
+        socket->disconnect(this);
+        connect(socket, &QSslSocket::disconnected, socket, &QObject::deleteLater);
+        QTimer::singleShot(3000, socket, [socket]() { socket->abort(); socket->deleteLater(); });
+        socket->disconnectFromHost();
+        emit guestClosed(id);
     }
 }
 
@@ -1279,6 +1377,10 @@ ClipLink::ClipLink(QObject* parent)
     connect(m_Worker, &ClipWorker::dropSent, this, &ClipLink::dropSent);
     connect(m_Worker, &ClipWorker::commandReceived, this, &ClipLink::onCommandReceived);
     connect(m_Worker, &ClipWorker::forgetRequested, this, &ClipLink::forgetRequested);
+    connect(m_Worker, &ClipWorker::guestMessage, this, &ClipLink::guestMessage);
+    connect(m_Worker, &ClipWorker::guestClosed, this, &ClipLink::guestClosed);
+    connect(m_Worker, &ClipWorker::linkPeer, this, &ClipLink::linkPeer);
+    connect(m_Worker, &ClipWorker::linkChanged, this, &ClipLink::linkChanged);
     m_Thread.setObjectName("BoxoLight clipboard");
     m_Thread.start();
 
@@ -1323,6 +1425,17 @@ void ClipLink::startClient(QString host, int port, QByteArray certPem, QByteArra
     QMetaObject::invokeMethod(m_Worker, "startClient", Qt::QueuedConnection,
                               Q_ARG(QString, host), Q_ARG(int, port), Q_ARG(QByteArray, certPem),
                               Q_ARG(QByteArray, keyPem), Q_ARG(QByteArray, serverCertPem));
+}
+
+void ClipLink::guestSend(quint64 id, QJsonObject message, bool close)
+{
+    QMetaObject::invokeMethod(m_Worker, "guestSend", Qt::QueuedConnection,
+                              Q_ARG(quint64, id), Q_ARG(QJsonObject, message), Q_ARG(bool, close));
+}
+
+void ClipLink::setShareClipboard(bool share)
+{
+    m_ShareClipboard = share;
 }
 
 void ClipLink::finishForget(quint64 id)
@@ -1475,6 +1588,10 @@ void ClipLink::pump()
 
 void ClipLink::onClipboardChanged()
 {
+    if (!m_ShareClipboard) {
+        return;
+    }
+
     const QMimeData* mimeData = QGuiApplication::clipboard()->mimeData();
     if (mimeData == nullptr || mimeData->hasFormat(MIME_MARK)) {
         // Empty or put there by us
@@ -1533,6 +1650,10 @@ void ClipLink::onClipboardChanged()
 
 void ClipLink::onOfferReceived(QJsonObject header, QByteArray payload)
 {
+    if (!m_ShareClipboard) {
+        return;
+    }
+
     QString kind = header["kind"].toString();
     QMimeData* mimeData;
 

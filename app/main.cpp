@@ -1,5 +1,6 @@
 #include <QGuiApplication>
 #include "host/hostagent.h"
+#include "host/hostsecurity.h"
 #include "host/hostmanager.h"
 #include "host/boxoshell.h"
 #include "host/boxoupdater.h"
@@ -1144,6 +1145,38 @@ int main(int argc, char *argv[])
         engine.rootContext()->setContextProperty("sessionDelay", qEnvironmentVariableIntValue("BOXOLIGHT_SESSION_DELAY"));
         HostManager* hostManager = new HostManager(&app);
         engine.rootContext()->setContextProperty("hostManager", hostManager);
+
+        // For the tests: the security page's buttons without the page.
+        // "password <fingerprint|-> <text>", "trust <fingerprint> 0|1", ...
+        QString securityScript = qEnvironmentVariable("BOXOLIGHT_SECURITY_TEST");
+        if (!securityScript.isEmpty()) {
+            QTimer::singleShot(1200, hostManager, [hostManager, securityScript]() {
+                const QStringList commands = securityScript.split(';', Qt::SkipEmptyParts);
+                for (const QString& command : commands) {
+                    QStringList w = command.simplified().split(' ');
+                    QString target = w.value(1) == "-" ? QString() : w.value(1);
+                    QVariant result;
+                    if (w[0] == "password") result = hostManager->setPassword(target, w.value(2));
+                    else if (w[0] == "nopassword") result = hostManager->clearPassword(target);
+                    else if (w[0] == "totp") {
+                        QVariantMap setup = hostManager->newTotp(target);
+                        QString secret = setup["secret"].toString();
+                        result = QString("%1 %2 wrong=%3 right=%4").arg(secret, setup["uri"].toString())
+                                .arg(hostManager->confirmTotp(target, secret, "000000"))
+                                .arg(hostManager->confirmTotp(target, secret, HostSecurity::totpCode(secret, HostSecurity::totpStep())));
+                    }
+                    else if (w[0] == "nototp") result = hostManager->clearTotp(target);
+                    else if (w[0] == "trust") result = hostManager->setTrusted(target, w.value(2) == "1");
+                    else if (w[0] == "policy") result = hostManager->setPolicy(target, w.value(2));
+                    else if (w[0] == "forget") result = hostManager->forgetDevice(target);
+                    else if (w[0] == "vector") result = HostSecurity::totpCode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1);
+                    qInfo().noquote() << "SECURITY" << command << "->" << result.toString();
+                }
+                qInfo().noquote() << "SECURITY state" << hostManager->sessionActive() << hostManager->hasPassword()
+                                  << hostManager->hasTotp() << hostManager->trustedDevices().size()
+                                  << hostManager->recentDevices().size();
+            });
+        }
 
         BoxoUpdater* updater = new BoxoUpdater(&app);
         engine.rootContext()->setContextProperty("updater", updater);

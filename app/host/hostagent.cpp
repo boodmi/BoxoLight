@@ -2,6 +2,7 @@
 #include "hostconfig.h"
 #include "clipsync.h"
 #include "boxotray.h"
+#include "hostsecurity.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -10,11 +11,19 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
+#include <QSet>
 #include <QSslCertificate>
+#include <QSysInfo>
 
 #include <memory>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QVariantMap>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -134,6 +143,10 @@ public:
         m_ClipTimer.stop();
         m_TrayTimer.stop();
         m_Tray.hide();
+        if (m_Prompt.state() != QProcess::NotRunning) {
+            m_Prompt.kill();
+            m_Prompt.waitForFinished(1000);
+        }
         delete m_Clip;
         m_Clip = nullptr;
 
@@ -236,6 +249,16 @@ private:
         m_StatePath = id.statePath;
         m_Clip->startServer(HostConfig::clipPort(), id.certPath, id.keyPath, id.statePath);
         connect(m_Clip, &ClipLink::forgetRequested, this, &Agent::onForgetRequested);
+        connect(m_Clip, &ClipLink::guestMessage, this, &Agent::onGuestMessage);
+        connect(m_Clip, &ClipLink::guestClosed, this, &Agent::onGuestClosed);
+        connect(m_Clip, &ClipLink::linkPeer, this, &Agent::onLinkPeer);
+        connect(m_Clip, &ClipLink::linkChanged, this, &Agent::onLinkChanged);
+        {
+            QFile certFile(id.certPath);
+            if (certFile.open(QIODevice::ReadOnly)) {
+                m_ServerFingerprint = HostSecurity::fingerprint(QSslCertificate(certFile.readAll()));
+            }
+        }
         connect(m_Clip, &ClipLink::dropReceived, this, [this](QString directory, int count) {
             qInfo() << "Received" << count << "dropped item(s) into" << directory;
             m_Tray.showMessage("BoxoLight", QString("Получено файлов: %1. Папка: %2").arg(count).arg(directory));
@@ -359,7 +382,9 @@ private:
             return;
         }
 
+        cleanSlate();
         removeDuplicates();
+        housekeeping();
 
         if (m_PendingReply.isNull()) {
             QNetworkReply* reply = m_PendingReply = api("GET", "/api/pin");
@@ -401,63 +426,579 @@ private:
         }
     }
 
-    // The requests to connect that wait for the code
+    // Pairing requests in the streaming engine. Only a device we have just
+    // let in may have one; everybody else is turned away at once.
     void onRequests(const QJsonArray& requests)
     {
         qint64 now = QDateTime::currentMSecsSinceEpoch();
-        QHash<QString, qint64> seen;
-        QString newcomer;
-        bool anybodyNew = false;
-        int waiting = 0;
-
         for (const QJsonValue& value : requests) {
-            QString id = value["id"].toString();
-            QString address = value["address"].toString();
-            if (id.isEmpty()) {
+            QString address = HostConfig::plainAddress(value["address"].toString());
+            if (m_Expected.value(address) > now) {
                 continue;
+            }
+            QString id = value["id"].toString();
+            if (!id.isEmpty() && !m_Rejected.contains(id)) {
+                qInfo() << "Turned away a pairing request nobody approved, from" << address;
+                m_Rejected.insert(id);
+                reject(id);
+            }
+        }
+        if (requests.isEmpty()) {
+            m_Rejected.clear();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Who gets in
+    // ------------------------------------------------------------------
+
+    struct Guest {
+        quint64 id = 0;
+        QString fingerprint, name, user, address;
+        QByteArray certPem;
+        QByteArray nonce;
+        bool trusted = false;
+        bool granted = false;
+        bool waiting = false;       // the user is being asked
+        QString code;               // what the user may tell the one who asks
+        QJsonObject device;
+        QJsonObject general;
+        QStringList methods;
+        std::shared_ptr<HostSecurity::Pake> pake;
+        int attemptsLeft = 12;
+        bool pinAsked = false;
+        qint64 created = 0;
+        QPointer<QTimer> pinTimer;
+    };
+
+    void send(quint64 id, const QJsonObject& message, bool close = false)
+    {
+        if (m_Clip != nullptr) {
+            m_Clip->guestSend(id, message, close);
+        }
+    }
+
+    void deny(Guest& guest, const QString& reason, int muteSeconds = 0)
+    {
+        qInfo() << "Not letting in" << guest.address << guest.name << "-" << reason;
+        if (muteSeconds > 0) {
+            HostConfig::muteAddress(guest.address, muteSeconds);
+        }
+        QJsonObject message;
+        message["t"] = "denied";
+        message["reason"] = reason;
+        quint64 id = guest.id;
+        // The guest is removed when the connection is (onGuestClosed)
+        send(id, message, true);
+    }
+
+    void unpairCertificate(const QByteArray& certPem)
+    {
+        QSslCertificate certificate(certPem);
+        const QJsonArray devices = pairedDevices();
+        for (const QJsonValue& value : devices) {
+            if (QSslCertificate(value["cert"].toString().toUtf8()) == certificate) {
+                unpair(value["uuid"].toString());
+            }
+        }
+    }
+
+    // Wrong codes and passwords: nobody gets to try them all
+    bool tooManyWrong(const QString& address)
+    {
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        while (!m_Wrong.isEmpty() && now - m_Wrong.first().first > 10 * 60 * 1000) {
+            m_Wrong.removeFirst();
+        }
+        int fromAddress = 0;
+        for (const auto& wrong : std::as_const(m_Wrong)) {
+            fromAddress += wrong.second == address ? 1 : 0;
+        }
+        return fromAddress >= 18 || m_Wrong.size() >= 60;
+    }
+
+    void grant(Guest& guest, const QString& how)
+    {
+        qInfo() << "Letting in" << guest.address << guest.name << "-" << how;
+        guest.granted = true;
+        guest.waiting = false;
+        guest.pake.reset();
+
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        m_Expected[guest.address] = now + 30000;
+        m_Awaiting[guest.fingerprint] = { guest.certPem, now + 120000 };
+
+        QString fingerprint = guest.fingerprint, name = guest.name, user = guest.user, address = guest.address;
+        HostSecurity::modify([&](QJsonObject& store) {
+            QJsonObject devices = store["devices"].toObject();
+            QJsonObject device = devices[fingerprint].toObject();
+            device["name"] = name;
+            device["user"] = user;
+            device["address"] = address;
+            device["lastSeen"] = (double)now;
+            devices[fingerprint] = device;
+            store["devices"] = devices;
+        });
+
+        if (guest.trusted) {
+            // The only sign of a trusted device coming in
+            m_Tray.showMessage("BoxoLight", QString("Подключается доверенное устройство: %1").arg(name));
+        }
+
+        QJsonObject message;
+        message["t"] = "granted";
+        send(guest.id, message);
+    }
+
+    void onGuestMessage(quint64 id, QJsonObject message, QByteArray certPem, QString address)
+    {
+        QString type = message["t"].toString();
+        address = HostConfig::plainAddress(address);
+
+        if (type == "auth") {
+            if (m_Guests.contains(id)) {
+                return;
             }
 
-            if (!m_Requests.contains(id)) {
-                // The user has just said no to this address, or there are
-                // too many already: no questions asked
-                if (HostConfig::addressMuted(address) || waiting >= MAX_WAITING) {
-                    qInfo() << "Turned away a request to connect from" << address;
-                    reject(id);
-                    continue;
-                }
-                qInfo() << "Request to connect from" << address << value["name"].toString();
-                newcomer = value["name"].toString();
-                anybodyNew = true;
-                seen[id] = now;
+            QJsonObject reply;
+            if (m_Mode != "managed" || m_Sunshine.state() != QProcess::Running) {
+                // Not our engine: its own pairing is all there is
+                reply["t"] = "legacy";
+                send(id, reply, true);
+                return;
             }
-            else if (now - m_Requests.value(id) > REQUEST_LIFETIME_MS) {
-                // Nobody is going to answer it, and it stands in the way
-                // of the next attempt of the same device
-                qInfo() << "A request to connect from" << address << "expired";
-                reject(id);
-                continue;
+
+            Guest guest;
+            guest.id = id;
+            guest.address = address;
+            guest.certPem = certPem;
+            guest.fingerprint = HostSecurity::fingerprint(QSslCertificate(certPem));
+            guest.name = message["name"].toString().simplified().left(48);
+            guest.user = message["user"].toString().simplified().left(48);
+            guest.created = QDateTime::currentMSecsSinceEpoch();
+            guest.nonce = HostSecurity::randomDigits(24).toLatin1();
+            if (guest.name.isEmpty()) {
+                guest.name = "Устройство";
+            }
+
+            if (HostConfig::addressMuted(address)) {
+                m_Guests[id] = guest;
+                deny(m_Guests[id], "muted");
+                return;
+            }
+
+            QJsonObject store = HostSecurity::load();
+            guest.general = store["general"].toObject();
+            guest.device = store["devices"].toObject()[guest.fingerprint].toObject();
+            guest.trusted = guest.device["trusted"].toBool();
+
+            // What is left of its previous session in the engine
+            unpairCertificate(certPem);
+
+            QString policy = guest.device["policy"].toString("general");
+            bool lockedOut = tooManyWrong(address);
+            if (!lockedOut && !(guest.trusted && policy == "own")) {
+                if (!guest.general["password"].toObject().isEmpty()) {
+                    guest.methods << "password";
+                }
+                if (!guest.general["totp"].toString().isEmpty()) {
+                    guest.methods << "totp";
+                }
+            }
+            if (!lockedOut && guest.trusted && policy != "none") {
+                if (!guest.device["password"].toObject().isEmpty()) {
+                    guest.methods << "password-own";
+                }
+                if (!guest.device["totp"].toString().isEmpty()) {
+                    guest.methods << "totp-own";
+                }
+            }
+
+            m_Guests[id] = guest;
+            Guest& stored = m_Guests[id];
+
+            if (stored.trusted) {
+                if (policy == "none" || (stored.methods.isEmpty() && !lockedOut && policy != "own")) {
+                    grant(stored, "trusted");
+                    return;
+                }
+                if (stored.methods.isEmpty()) {
+                    // Has to show something it can't show right now
+                    deny(stored, lockedOut ? "locked" : "nomethod");
+                    return;
+                }
             }
             else {
-                seen[id] = m_Requests.value(id);
+                int waiting = 0;
+                for (const Guest& other : std::as_const(m_Guests)) {
+                    waiting += other.waiting ? 1 : 0;
+                }
+                if (waiting >= 3) {
+                    deny(stored, "busy");
+                    return;
+                }
+                stored.code = HostSecurity::randomDigits(6);
+                stored.methods.prepend("code");
+                stored.waiting = true;
+                qInfo() << "Request to connect from" << address << stored.name << stored.user;
+                showPrompt();
             }
-            waiting++;
-        }
-        m_Requests = seen;
 
-        if (!anybodyNew) {
+            reply["t"] = "challenge";
+            reply["nonce"] = QString::fromLatin1(stored.nonce);
+            reply["wait"] = stored.waiting;
+            reply["host"] = QSysInfo::machineHostName();
+            reply["step"] = (double)HostSecurity::totpStep();
+            QJsonArray methods;
+            for (const QString& method : std::as_const(stored.methods)) {
+                QJsonObject entry;
+                entry["id"] = method;
+                if (method.startsWith("password")) {
+                    QJsonObject password = method == "password" ? stored.general["password"].toObject() :
+                                                                  stored.device["password"].toObject();
+                    entry["salt"] = password["salt"];
+                    entry["iter"] = password["iter"];
+                }
+                methods.append(entry);
+            }
+            reply["methods"] = methods;
+            send(id, reply);
             return;
         }
 
-        // Show it to the user, but don't let anybody keep the window jumping
-        while (!m_Raises.isEmpty() && now - m_Raises.first() > 10 * 60 * 1000) {
-            m_Raises.removeFirst();
-        }
-        if (m_Raises.size() >= 4 || (!m_Raises.isEmpty() && now - m_Raises.last() < 15000)) {
+        auto it = m_Guests.find(id);
+        if (it == m_Guests.end()) {
             return;
         }
-        m_Raises.append(now);
-        m_Tray.showMessage("BoxoLight", QString("Запрос на подключение: %1").arg(newcomer.isEmpty() ? "устройство" : newcomer));
-        HostConfig::openMainWindow();
+        Guest& guest = it.value();
+
+        if (type == "pake" && !guest.granted) {
+            QString method = message["method"].toString();
+            if (!guest.methods.contains(method)) {
+                return;
+            }
+            if (guest.attemptsLeft <= 0) {
+                deny(guest, "attempts", 600);
+                return;
+            }
+            guest.attemptsLeft--;
+            // Counted as a wrong guess until it turns out right
+            m_Wrong.append({ QDateTime::currentMSecsSinceEpoch(), guest.address });
+
+            QByteArray secret;
+            if (method == "code") {
+                secret = "code:" + guest.code.toLatin1();
+            }
+            else if (method == "password") {
+                secret = HostSecurity::storedPasswordSecret(guest.general["password"].toObject());
+            }
+            else if (method == "password-own") {
+                secret = HostSecurity::storedPasswordSecret(guest.device["password"].toObject());
+            }
+            else {
+                // The code of the authenticator app for the moment the device names
+                qint64 step = (qint64)message["step"].toDouble();
+                if (qAbs(step - HostSecurity::totpStep()) <= 1) {
+                    secret = HostSecurity::totpCode(method == "totp" ? guest.general["totp"].toString() :
+                                                                       guest.device["totp"].toString(), step).toLatin1();
+                    secret.prepend("totp:");
+                }
+            }
+
+            QByteArray context = "BoxoLight auth 1|" + guest.fingerprint.toLatin1() + "|" +
+                    m_ServerFingerprint.toLatin1() + "|" + guest.nonce + "|" + method.toLatin1();
+
+            guest.pake = std::make_shared<HostSecurity::Pake>(true);
+            QByteArray ours = secret.isEmpty() ? QByteArray() : guest.pake->start(secret);
+            if (ours.isEmpty() ||
+                    !guest.pake->finish(QByteArray::fromBase64(message["x"].toString().toLatin1()), context)) {
+                guest.pake.reset();
+                QJsonObject reply;
+                reply["t"] = "wrong";
+                reply["left"] = guest.attemptsLeft;
+                send(id, reply);
+                return;
+            }
+
+            QJsonObject reply;
+            reply["t"] = "pake";
+            reply["y"] = QString::fromLatin1(ours.toBase64());
+            reply["confirm"] = QString::fromLatin1(guest.pake->confirmation(true).toBase64());
+            send(id, reply);
+        }
+        else if (type == "confirm" && !guest.granted && guest.pake) {
+            QByteArray theirs = QByteArray::fromBase64(message["mac"].toString().toLatin1());
+            QByteArray expected = guest.pake->confirmation(false);
+            guest.pake.reset();
+            if (!expected.isEmpty() && theirs == expected) {
+                for (int i = m_Wrong.size() - 1; i >= 0; i--) {
+                    if (m_Wrong[i].second == guest.address) {
+                        m_Wrong.removeAt(i);
+                        break;
+                    }
+                }
+                grant(guest, "knows the secret");
+                refreshPrompt();
+                return;
+            }
+
+            if (guest.attemptsLeft <= 0) {
+                deny(guest, "attempts", 600);
+                return;
+            }
+            QJsonObject reply;
+            reply["t"] = "wrong";
+            reply["left"] = guest.attemptsLeft;
+            send(id, reply);
+        }
+        else if (type == "pin" && guest.granted && guest.pinTimer.isNull() && !guest.pinAsked) {
+            guest.pinAsked = true;
+            // The device has started the engine's own pairing; we type its
+            // number in for the user
+            QString pin = message["pin"].toString();
+            QString name = guest.name;
+            QString from = guest.address;
+            auto tries = std::make_shared<int>(0);
+            guest.pinTimer = new QTimer(this);
+            QPointer<QTimer> timer = guest.pinTimer;
+            connect(timer, &QTimer::timeout, this, [this, id, timer, pin, name, from, tries]() {
+                if (timer.isNull()) {
+                    return;
+                }
+                if (++*tries > 60) {
+                    timer->deleteLater();
+                    QJsonObject reply;
+                    reply["t"] = "paired";
+                    reply["ok"] = false;
+                    send(id, reply, true);
+                    return;
+                }
+                if (!m_PinReply.isNull()) {
+                    return;
+                }
+                QNetworkReply* list = m_PinReply = api("GET", "/api/pin");
+                connect(list, &QNetworkReply::finished, this, [this, list, id, timer, pin, name, from]() {
+                    if (timer.isNull()) {
+                        return;
+                    }
+                    const QJsonArray requests = QJsonDocument::fromJson(list->readAll()).object()["pairings"].toArray();
+                    for (const QJsonValue& value : requests) {
+                        if (HostConfig::plainAddress(value["address"].toString()) != from || !timer->isActive()) {
+                            continue;
+                        }
+                        timer->stop();
+                        timer->deleteLater();
+
+                        QJsonObject body;
+                        body["pairing_id"] = value["id"].toString();
+                        body["pin"] = pin;
+                        body["name"] = name;
+                        QNetworkReply* submit = api("POST", "/api/pin", body);
+                        connect(submit, &QNetworkReply::finished, this, [this, submit, id]() {
+                            QJsonObject reply;
+                            reply["t"] = "paired";
+                            reply["ok"] = QJsonDocument::fromJson(submit->readAll()).object()["status"].toBool();
+                            send(id, reply, true);
+                        });
+                        return;
+                    }
+                });
+            });
+            guest.pinTimer->start(250);
+        }
+    }
+
+    void onGuestClosed(quint64 id)
+    {
+        auto it = m_Guests.find(id);
+        if (it == m_Guests.end()) {
+            return;
+        }
+        bool wasWaiting = it->waiting;
+        if (!it->pinTimer.isNull()) {
+            // It may still be pairing: the answer just can't reach it
+            QTimer* timer = it->pinTimer;
+            QTimer::singleShot(15000, timer, [timer]() { timer->stop(); timer->deleteLater(); });
+        }
+        m_Guests.erase(it);
+        if (wasWaiting) {
+            refreshPrompt();
+        }
+    }
+
+    // --- The small window that asks the user ---
+
+    const Guest* promptGuest() const
+    {
+        const Guest* oldest = nullptr;
+        for (const Guest& guest : m_Guests) {
+            if (guest.waiting && (oldest == nullptr || guest.created < oldest->created)) {
+                oldest = &guest;
+            }
+        }
+        return oldest;
+    }
+
+    void showPrompt()
+    {
+        if (!qEnvironmentVariableIsEmpty("BOXOLIGHT_NO_PROMPT") || m_Prompt.state() != QProcess::NotRunning) {
+            return;
+        }
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.remove("QT_QPA_PLATFORM");
+        m_Prompt.setProcessEnvironment(environment);
+        m_Prompt.setProgram(QCoreApplication::applicationFilePath());
+        m_Prompt.setArguments(QStringList() << "--host-prompt");
+        m_Prompt.setProcessChannelMode(QProcess::ForwardedChannels);
+        m_Prompt.start();
+    }
+
+    void refreshPrompt()
+    {
+        if (promptGuest() != nullptr) {
+            showPrompt();
+        }
+    }
+
+    QByteArray promptState() const
+    {
+        QJsonObject state;
+        if (const Guest* guest = promptGuest()) {
+            state["id"] = QString::number(guest->id);
+            state["name"] = guest->name;
+            state["user"] = guest->user;
+            state["address"] = guest->address;
+            state["code"] = guest->code;
+            state["left"] = (int)qMax<qint64>(0, (guest->created + REQUEST_LIFETIME_MS -
+                                                  QDateTime::currentMSecsSinceEpoch()) / 1000);
+        }
+        return QJsonDocument(state).toJson(QJsonDocument::Compact);
+    }
+
+    void promptAnswer(quint64 id, bool allow)
+    {
+        auto it = m_Guests.find(id);
+        if (it == m_Guests.end() || !it->waiting) {
+            return;
+        }
+        if (allow) {
+            grant(it.value(), "the user said yes");
+        }
+        else {
+            // And no more questions from there for a while
+            it->waiting = false;
+            deny(it.value(), "declined", 600);
+        }
+    }
+
+    // --- The session ---
+
+    void onLinkPeer(QByteArray certPem, QString address)
+    {
+        QString fingerprint = HostSecurity::fingerprint(QSslCertificate(certPem));
+        QJsonObject device = HostSecurity::load()["devices"].toObject()[fingerprint].toObject();
+
+        m_Awaiting.remove(fingerprint);
+        if (m_SessionFingerprint != fingerprint && !m_SessionCert.isEmpty()) {
+            // Somebody else has taken over
+            unpairCertificate(m_SessionCert);
+        }
+        if (m_SessionFingerprint != fingerprint || m_SessionSince == 0) {
+            m_SessionSince = QDateTime::currentMSecsSinceEpoch();
+        }
+        m_SessionFingerprint = fingerprint;
+        m_SessionCert = certPem;
+        m_SessionUp = true;
+        m_SessionInfo = QJsonObject();
+        m_SessionInfo["fingerprint"] = fingerprint;
+        m_SessionInfo["name"] = device["name"].toString("Устройство");
+        m_SessionInfo["user"] = device["user"].toString();
+        m_SessionInfo["address"] = HostConfig::plainAddress(address);
+        m_SessionInfo["trusted"] = device["trusted"].toBool();
+        m_SessionInfo["since"] = (double)m_SessionSince;
+        qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is on";
+    }
+
+    void onLinkChanged(bool up)
+    {
+        if (!up && m_SessionUp) {
+            m_SessionUp = false;
+            m_SessionDown = QDateTime::currentMSecsSinceEpoch();
+        }
+    }
+
+    // On start nobody is connected, so nobody is paired either. Devices that
+    // were paired for good by the versions before 1.2 become trusted ones.
+    void cleanSlate()
+    {
+        if (m_Clean || !QFileInfo::exists(m_StatePath)) {
+            return;
+        }
+        m_Clean = true;
+
+        const QJsonArray devices = pairedDevices();
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        HostSecurity::modify([&](QJsonObject& store) {
+            if (store["migrated"].toBool()) {
+                return;
+            }
+            QJsonObject known = store["devices"].toObject();
+            for (const QJsonValue& value : devices) {
+                QString fingerprint = HostSecurity::fingerprint(QSslCertificate(value["cert"].toString().toUtf8()));
+                QJsonObject device = known[fingerprint].toObject();
+                device["name"] = value["name"].toString();
+                device["trusted"] = true;
+                device["lastSeen"] = (double)now;
+                known[fingerprint] = device;
+            }
+            store["devices"] = known;
+            store["migrated"] = true;
+        });
+        for (const QJsonValue& value : devices) {
+            unpair(value["uuid"].toString());
+        }
+    }
+
+    void housekeeping()
+    {
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+        // Nobody answered the question
+        QList<quint64> expired;
+        for (const Guest& guest : std::as_const(m_Guests)) {
+            if (guest.waiting && now - guest.created > REQUEST_LIFETIME_MS) {
+                expired << guest.id;
+            }
+        }
+        for (quint64 id : std::as_const(expired)) {
+            m_Guests[id].waiting = false;
+            deny(m_Guests[id], "timeout", 60);
+        }
+
+        // Let in, paired, and never showed up
+        for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ) {
+            if (now > it->second) {
+                unpairCertificate(it->first);
+                it = m_Awaiting.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+
+        // The session is over (a reconnect gets half a minute)
+        if (!m_SessionUp && !m_SessionCert.isEmpty() && now - m_SessionDown > 30000) {
+            qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is over";
+            unpairCertificate(m_SessionCert);
+            m_SessionCert.clear();
+            m_SessionFingerprint.clear();
+            m_SessionInfo = QJsonObject();
+            m_SessionSince = 0;
+        }
+
+        for (auto it = m_Expected.begin(); it != m_Expected.end(); ) {
+            it = now > it.value() ? m_Expected.erase(it) : std::next(it);
+        }
     }
 
     // A device is about to pair (again) and asks to clean up after itself
@@ -497,7 +1038,6 @@ private:
             for (const QJsonValue& value : requests) {
                 if (HostConfig::plainAddress(value["address"].toString()) == from) {
                     ++*left;
-                    m_Requests.remove(value["id"].toString());
                     connect(reject(value["id"].toString()), &QNetworkReply::finished, this, finished);
                 }
             }
@@ -517,7 +1057,19 @@ private:
                 }
 
                 QByteArray command = socket->readLine().trimmed();
-                if (command == "quit") {
+                if (command == "prompt") {
+                    socket->write(promptState() + "\n");
+                    socket->flush();
+                }
+                else if (command.startsWith("answer ")) {
+                    const QList<QByteArray> parts = command.split(' ');
+                    if (parts.size() == 3) {
+                        promptAnswer(parts[1].toULongLong(), parts[2] == "allow");
+                    }
+                    socket->write("ok\n");
+                    socket->flush();
+                }
+                else if (command == "quit") {
                     socket->write("ok\n");
                     socket->flush();
                     QMetaObject::invokeMethod(qApp, "quit", Qt::QueuedConnection);
@@ -528,6 +1080,9 @@ private:
                     status["sunshine"] = m_Mode == "external" || m_Sunshine.state() == QProcess::Running;
                     status["clipboard"] = m_Clip != nullptr;
                     status["error"] = m_Error;
+                    if (m_SessionUp) {
+                        status["session"] = m_SessionInfo;
+                    }
                     socket->write(QJsonDocument(status).toJson(QJsonDocument::Compact) + "\n");
                     socket->flush();
                 }
@@ -535,15 +1090,29 @@ private:
         }
     }
 
-    enum { MAX_WAITING = 4, REQUEST_LIFETIME_MS = 5 * 60 * 1000 };
+    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000 };
+
+    QHash<quint64, Guest> m_Guests;
+    QHash<QString, qint64> m_Expected;                       // address -> until
+    QHash<QString, QPair<QByteArray, qint64>> m_Awaiting;    // fingerprint -> certificate, until
+    QSet<QString> m_Rejected;
+    QVector<QPair<qint64, QString>> m_Wrong;
+    QPointer<QNetworkReply> m_PinReply;
+    QProcess m_Prompt;
+    QString m_ServerFingerprint;
+    bool m_Clean = false;
+    QString m_SessionFingerprint;
+    QByteArray m_SessionCert;
+    QJsonObject m_SessionInfo;
+    bool m_SessionUp = false;
+    qint64 m_SessionDown = 0;
+    qint64 m_SessionSince = 0;
 
     QNetworkAccessManager m_Nam;
     QTimer m_WatchTimer;
     QPointer<QNetworkReply> m_PendingReply;
     QString m_StatePath;
     QDateTime m_StateModified;
-    QHash<QString, qint64> m_Requests;
-    QVector<qint64> m_Raises;
     int m_Misses = 0;
 
     QLocalServer m_Control;
@@ -563,10 +1132,80 @@ private:
 
 }
 
+// The small window that asks whether to let somebody in. A program of its
+// own (the agent has no windows): it shows what the agent tells and passes
+// the answer back.
+class PromptBridge : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+    Q_INVOKABLE QVariantMap poll()
+    {
+        return QJsonDocument::fromJson(HostConfig::agentCommand("prompt", 400)).object().toVariantMap();
+    }
+
+    Q_INVOKABLE void answer(QString id, bool allow)
+    {
+        HostConfig::agentCommand("answer " + id.toLatin1() + (allow ? " allow" : " deny"), 1000);
+    }
+};
+
+static int runPrompt(int argc, char* argv[])
+{
+    QQuickStyle::setStyle("Material");
+    qputenv("QT_QUICK_CONTROLS_MATERIAL_THEME", "Dark");
+    qputenv("QT_QUICK_CONTROLS_MATERIAL_ACCENT", "#4FA3E3");
+    qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
+
+    QVector<char*> arguments;
+    for (int i = 0; i < argc; i++) {
+        arguments.append(argv[i]);
+    }
+#ifdef Q_OS_LINUX
+    // Only an X11 window can put itself into the corner of the screen
+    static char platformOption[] = "-platform";
+    static char platformXcb[] = "xcb";
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") && !qEnvironmentVariableIsEmpty("DISPLAY")) {
+        arguments.append(platformOption);
+        arguments.append(platformXcb);
+    }
+#endif
+    arguments.append(nullptr);
+    int argumentCount = arguments.size() - 1;
+
+    QGuiApplication app(argumentCount, arguments.data());
+    app.setWindowIcon(QIcon(":/res/boxolith.png"));
+
+    PromptBridge bridge;
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("bridge", &bridge);
+    engine.rootContext()->setContextProperty("promptShot", qEnvironmentVariable("BOXOLIGHT_UI_SHOT"));
+    engine.load(QUrl("qrc:/gui/PromptWindow.qml"));
+    if (engine.rootObjects().isEmpty()) {
+        return 1;
+    }
+
+    // Test hook: a picture of the window
+    QString shot = qEnvironmentVariable("BOXOLIGHT_UI_SHOT");
+    if (!shot.isEmpty()) {
+        QTimer::singleShot(2500, &app, [&engine, shot]() {
+            if (QQuickWindow* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+                window->grabWindow().save(shot);
+            }
+            QCoreApplication::quit();
+        });
+    }
+    return app.exec();
+}
+
 bool HostAgent::requested(int argc, char* argv[])
 {
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--host-agent") == 0 || strcmp(argv[i], "--host-stop") == 0) {
+        if (strcmp(argv[i], "--host-agent") == 0 || strcmp(argv[i], "--host-stop") == 0 ||
+                strcmp(argv[i], "--host-prompt") == 0) {
             return true;
         }
     }
@@ -578,6 +1217,12 @@ int HostAgent::run(int argc, char* argv[])
     QCoreApplication::setOrganizationName("Boxolith");
     QCoreApplication::setOrganizationDomain("boxolith.com");
     QCoreApplication::setApplicationName("BoxoLight");
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--host-prompt") == 0) {
+            return runPrompt(argc, argv);
+        }
+    }
 
     // "--host-stop" asks the running agent to stop (used by the installer)
     for (int i = 1; i < argc; i++) {
@@ -650,3 +1295,5 @@ int HostAgent::run(int argc, char* argv[])
     s_LogFile = nullptr;
     return result;
 }
+
+#include "hostagent.moc"

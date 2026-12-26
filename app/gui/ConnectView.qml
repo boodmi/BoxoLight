@@ -13,9 +13,15 @@ Item {
     id: connectView
     objectName: "Подключение"
 
+    // The host types the number of the engine's pairing in by itself after it
+    // let us in, so that pairing is nothing but a moment of waiting
+    readonly property bool silentPairing: quickConnect.state === QuickConnect.Pairing && quickConnect.silentPairing
     readonly property bool busy: quickConnect.state === QuickConnect.Connecting ||
-                                 quickConnect.state === QuickConnect.Starting
-    readonly property bool pairing: quickConnect.state === QuickConnect.Pairing
+                                 quickConnect.state === QuickConnect.Starting || silentPairing
+    readonly property bool authorizing: quickConnect.state === QuickConnect.Authorizing
+    // Only with a host that has no BoxoLight 1.2: the code is shown here
+    readonly property bool codeShown: quickConnect.state === QuickConnect.Pairing && !quickConnect.silentPairing
+    readonly property bool pairing: codeShown || authorizing
 
     // Set when the address was passed on the command line
     property bool autoConnectPending: initialAddress.length > 0
@@ -136,7 +142,8 @@ Item {
                 sessionIdleTimer.restart()
             }
             if (connectView.sessionMode && !window.visible &&
-                    (state === QuickConnect.Failed || state === QuickConnect.Pairing)) {
+                    (state === QuickConnect.Failed || state === QuickConnect.Authorizing ||
+                     (state === QuickConnect.Pairing && !quickConnect.silentPairing))) {
                 // Something to tell or to ask after all
                 window.show()
                 window.raise()
@@ -378,7 +385,13 @@ Item {
                             case QuickConnect.Starting:
                                 return "Запуск рабочего стола…"
                             case QuickConnect.Pairing:
-                                return "Ожидание подтверждения на компьютере «" + quickConnect.hostName + "»…"
+                                return quickConnect.silentPairing
+                                        ? "Подключение разрешено, открываем рабочий стол…"
+                                        : "Ожидание подтверждения на компьютере «" + quickConnect.hostName + "»…"
+                            case QuickConnect.Authorizing:
+                                return quickConnect.authWait
+                                        ? "Ожидание ответа на компьютере «" + quickConnect.hostName + "»…"
+                                        : "Компьютер «" + quickConnect.hostName + "» просит подтвердить вход"
                             case QuickConnect.Failed:
                                 return quickConnect.errorText
                             default:
@@ -390,11 +403,201 @@ Item {
             }
         }
 
-        // --- Pairing (shown instead of the host lists) ---
+        // --- Asking the host to let us in (shown instead of the host lists) ---
+        BoxoCard {
+            id: authCard
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: connectView.authorizing
+            implicitHeight: 300
+
+            readonly property var kinds: quickConnect.authKinds
+            property string kind: ""
+
+            function pickKind() {
+                if (kinds.indexOf(kind) < 0) {
+                    kind = kinds.length > 0 ? kinds[0] : ""
+                }
+            }
+
+            function reset() {
+                codeInput.clear()
+                totpInput.clear()
+                passwordInput.text = ""
+            }
+
+            function focusInput() {
+                if (!visible) {
+                    return
+                }
+                if (kind === "code") {
+                    codeInput.forceActiveFocus()
+                }
+                else if (kind === "totp") {
+                    totpInput.forceActiveFocus()
+                }
+                else if (kind === "password") {
+                    passwordInput.forceActiveFocus()
+                }
+            }
+
+            onKindsChanged: pickKind()
+            onKindChanged: focusInput()
+            onVisibleChanged: {
+                reset()
+                pickKind()
+                focusInput()
+            }
+
+            Connections {
+                target: quickConnect
+                function onStateChanged() {
+                    if (quickConnect.authError.length > 0) {
+                        authCard.reset()
+                        authCard.focusInput()
+                    }
+                }
+            }
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, 500)
+                spacing: 10
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    font.pointSize: 13
+                    font.bold: true
+                    text: quickConnect.authWait ? "Ждём подтверждения" : "Подтвердите вход"
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    opacity: 0.7
+                    font.pointSize: 10
+                    text: {
+                        var host = "«" + quickConnect.hostName + "»"
+                        if (!quickConnect.authWait) {
+                            return "Компьютер " + host + " пускает это устройство только после проверки."
+                        }
+                        if (authCard.kinds.indexOf("code") >= 0) {
+                            return "На компьютере " + host + " появилось окошко с запросом. Там могут нажать «Подтвердить» — " +
+                                   "или сообщить вам код из этого окошка, чтобы вы ввели его здесь."
+                        }
+                        return "На компьютере " + host + " появилось окошко с запросом. Как только там нажмут «Подтвердить», рабочий стол откроется."
+                    }
+                }
+
+                // What can be typed, when there is more than one thing
+                Row {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 4
+                    spacing: 6
+                    visible: authCard.kinds.length > 1
+
+                    Repeater {
+                        model: authCard.kinds
+
+                        TabChip {
+                            text: modelData === "code" ? "Код с экрана"
+                                : modelData === "password" ? "Пароль" : "Код из приложения"
+                            selected: authCard.kind === modelData
+                            onClicked: authCard.kind = modelData
+                        }
+                    }
+                }
+
+                PinInput {
+                    id: codeInput
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    visible: authCard.kind === "code"
+                    length: 6
+                    boxWidth: 46
+                    onTextChanged: {
+                        if (complete) {
+                            quickConnect.submitAuth("code", text)
+                        }
+                    }
+                }
+
+                PinInput {
+                    id: totpInput
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    visible: authCard.kind === "totp"
+                    length: 6
+                    boxWidth: 46
+                    onTextChanged: {
+                        if (complete) {
+                            quickConnect.submitAuth("totp", text)
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    visible: authCard.kind === "password"
+                    spacing: 8
+
+                    TextField {
+                        id: passwordInput
+                        Layout.preferredWidth: 280
+                        echoMode: TextInput.Password
+                        placeholderText: "Пароль того компьютера"
+                        selectByMouse: true
+                        onAccepted: quickConnect.submitAuth("password", text)
+                    }
+
+                    BoxoButton {
+                        text: "Войти"
+                        enabled: passwordInput.text.length > 0
+                        onClicked: quickConnect.submitAuth("password", passwordInput.text)
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    font.pointSize: 10
+                    visible: text.length > 0
+                    color: quickConnect.authError.length > 0 ? "#FF8A8A" : Material.foreground
+                    opacity: quickConnect.authError.length > 0 ? 1.0 : 0.6
+                    text: {
+                        if (quickConnect.authError.length > 0) {
+                            return quickConnect.authError
+                        }
+                        if (authCard.kind === "totp") {
+                            return "Шесть цифр из приложения-аутентификатора, привязанного к тому компьютеру."
+                        }
+                        if (authCard.kind === "code") {
+                            return "Код каждый раз новый и действует две минуты."
+                        }
+                        return ""
+                    }
+                }
+
+                BoxoButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 6
+                    primary: false
+                    text: "Отмена"
+                    onClicked: quickConnect.cancel()
+                }
+            }
+        }
+
+        // --- The old way: a host without BoxoLight 1.2 wants our code typed there ---
         BoxoCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: connectView.pairing
+            visible: connectView.codeShown
             implicitHeight: 260
 
             ColumnLayout {
@@ -445,8 +648,8 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.7
                     font.pointSize: 10
-                    text: "На компьютере «" + quickConnect.hostName + "» появилось окно BoxoLight с запросом на подключение. " +
-                          "Введите там этот код и нажмите «Разрешить» — рабочий стол откроется сразу. Код нужен только в первый раз."
+                    text: "На компьютере «" + quickConnect.hostName + "» стоит старая версия BoxoLight или другая программа. " +
+                          "Введите этот код там, в запросе на подключение, — рабочий стол откроется сразу."
                 }
 
                 RowLayout {

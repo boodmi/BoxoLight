@@ -17,8 +17,20 @@ Flickable {
 
     boundsBehavior: Flickable.OvershootBounds
 
-    contentWidth: settingsColumn1.width > settingsColumn2.width ? settingsColumn1.width : settingsColumn2.width
-    contentHeight: settingsColumn1.height > settingsColumn2.height ? settingsColumn1.height : settingsColumn2.height
+    // 0 picture, 1 sound and input, 2 the program, 3 security
+    readonly property int section: window.settingsSection
+    onSectionChanged: contentY = 0
+
+    contentWidth: width
+    contentHeight: section === 3 ? securityView.height
+                                 : Math.max(settingsColumn1.height, settingsColumn2.height)
+
+    SecurityView {
+        id: securityView
+        visible: settingsPage.section === 3
+        x: 28
+        width: settingsPage.width - 56
+    }
 
     ScrollBar.vertical: ScrollBar {
         anchors {
@@ -105,6 +117,7 @@ Flickable {
 
         SettingsCard {
             id: basicSettingsGroupBox
+            visible: settingsPage.section === 0
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Basic Settings")
             font.pointSize: 11
@@ -874,6 +887,7 @@ Flickable {
         SettingsCard {
 
             id: audioSettingsGroupBox
+            visible: settingsPage.section === 1
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Audio Settings")
             font.pointSize: 11
@@ -966,6 +980,7 @@ Flickable {
 
         SettingsCard {
             id: hostSettingsGroupBox
+            visible: settingsPage.section === 2
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Host Settings")
             font.pointSize: 11
@@ -1005,6 +1020,7 @@ Flickable {
 
         SettingsCard {
             id: uiSettingsGroupBox
+            visible: settingsPage.section === 2
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("UI Settings")
             font.pointSize: 11
@@ -1315,6 +1331,7 @@ Flickable {
 
         SettingsCard {
             id: boxoSettingsGroupBox
+            visible: settingsPage.section === 2
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: "Пульт, окно и обновления"
             font.pointSize: 11
@@ -1521,6 +1538,7 @@ Flickable {
 
         SettingsCard {
             id: inputSettingsGroupBox
+            visible: settingsPage.section === 1
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Input Settings")
             font.pointSize: 11
@@ -1708,6 +1726,7 @@ Flickable {
 
         SettingsCard {
             id: gamepadSettingsGroupBox
+            visible: settingsPage.section === 1
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Gamepad Settings")
             font.pointSize: 11
@@ -1782,6 +1801,7 @@ Flickable {
 
         SettingsCard {
             id: advancedSettingsGroupBox
+            visible: settingsPage.section === 0
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
                         heading: qsTr("Advanced Settings")
             font.pointSize: 11

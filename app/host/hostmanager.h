@@ -7,6 +7,9 @@
 #include <QPointer>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
+
+#include <functional>
 
 class QNetworkReply;
 
@@ -41,6 +44,17 @@ public:
     Q_PROPERTY(QVariantList pendingPairings READ pendingPairings NOTIFY pendingChanged)
     Q_PROPERTY(QVariantList clients READ clients NOTIFY clientsChanged)
     Q_PROPERTY(bool autostart READ autostart WRITE setAutostart NOTIFY changed)
+    // --- Security ---
+    // Somebody is connected right now: {name, user, address, trusted, since}
+    Q_PROPERTY(QVariantMap session READ session NOTIFY securityChanged)
+    Q_PROPERTY(bool sessionActive READ sessionActive NOTIFY securityChanged)
+    // While somebody is connected nothing here can be changed: the mouse may be theirs
+    Q_PROPERTY(bool securityLocked READ sessionActive NOTIFY securityChanged)
+    Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY securityChanged)
+    Q_PROPERTY(bool hasTotp READ hasTotp NOTIFY securityChanged)
+    // {fingerprint, name, user, address, seen, trusted, policy, hasPassword, hasTotp}
+    Q_PROPERTY(QVariantList trustedDevices READ trustedDevices NOTIFY securityChanged)
+    Q_PROPERTY(QVariantList recentDevices READ recentDevices NOTIFY securityChanged)
     // The page is on screen: refresh often
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
 
@@ -72,6 +86,25 @@ public:
     Q_INVOKABLE void openWebUi();
     Q_INVOKABLE void copyText(QString text);
 
+    QVariantMap session() const { return m_Session; }
+    bool sessionActive() const { return !m_Session.isEmpty(); }
+    bool hasPassword() const { return m_HasPassword; }
+    bool hasTotp() const { return m_HasTotp; }
+    QVariantList trustedDevices() const { return m_Trusted; }
+    QVariantList recentDevices() const { return m_Recent; }
+
+    // An empty fingerprint means "for everybody"
+    Q_INVOKABLE bool setPassword(QString fingerprint, QString password);
+    Q_INVOKABLE bool clearPassword(QString fingerprint);
+    // A new secret for the authenticator app: {secret, uri}. Nothing is kept
+    // until confirmTotp() gets a code made from it.
+    Q_INVOKABLE QVariantMap newTotp(QString fingerprint);
+    Q_INVOKABLE bool confirmTotp(QString fingerprint, QString secret, QString code);
+    Q_INVOKABLE bool clearTotp(QString fingerprint);
+    Q_INVOKABLE bool setTrusted(QString fingerprint, bool trusted);
+    Q_INVOKABLE bool setPolicy(QString fingerprint, QString policy);
+    Q_INVOKABLE bool forgetDevice(QString fingerprint);
+
 signals:
     void changed();
     void addressesChanged();
@@ -79,11 +112,14 @@ signals:
     void clientsChanged();
     void activeChanged();
     void pinResult(bool ok, QString message);
+    void securityChanged();
 
 private:
     QNetworkReply* api(const QByteArray& verb, const QString& path, const QJsonObject& body = QJsonObject());
     void setState(State state, const QString& error = QString());
     void requestLists();
+    void readSecurity(const QJsonObject& agent);
+    bool changeSecurity(const QString& fingerprint, const std::function<void(QJsonObject&)>& change);
 
     State m_State = Stopped;
     bool m_External = false;
@@ -95,6 +131,11 @@ private:
     QVariantList m_Addresses;
     QVariantList m_Pending;
     QVariantList m_Clients;
+    QVariantMap m_Session;
+    bool m_HasPassword = false;
+    bool m_HasTotp = false;
+    QVariantList m_Trusted;
+    QVariantList m_Recent;
     QTimer m_Timer;
     enum { IDLE_INTERVAL = 4000, MUTE_SECONDS = 600 };
 

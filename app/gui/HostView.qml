@@ -415,12 +415,103 @@ Flickable {
                 }
             }
 
+            // Step 2: say yes
+            BoxoCard {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                visible: !hostManager.external
+                implicitHeight: confirmColumn.implicitHeight + 44
+                opacity: hostView.running ? 1.0 : 0.6
+                border.color: hostManager.sessionActive ? "#3DDC97" : "#1D2C40"
+
+                ColumnLayout {
+                    id: confirmColumn
+                    width: parent.width
+                    spacing: 10
+
+                    RowLayout {
+                        spacing: 12
+
+                        Rectangle {
+                            width: 30
+                            height: 30
+                            radius: 15
+                            color: "#17304A"
+
+                            Label {
+                                anchors.centerIn: parent
+                                text: "2"
+                                font.pointSize: 11
+                                font.bold: true
+                                color: "#7FC1F5"
+                            }
+                        }
+
+                        Label {
+                            text: "Подтвердите подключение"
+                            font.pointSize: 13
+                            font.bold: true
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pointSize: 10
+                        opacity: 0.6
+                        text: "Когда кто-то подключается, в правом верхнем углу экрана появляется окошко. " +
+                              "Нажмите в нём «Подтвердить» — или сообщите подключающемуся код из окошка. " +
+                              "Без ответа запрос через две минуты отклоняется сам."
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        visible: hostManager.sessionActive
+                        implicitHeight: sessionLine.implicitHeight + 24
+                        radius: 12
+                        color: "#0F2A22"
+                        border.width: 1
+                        border.color: "#1F5A45"
+
+                        Label {
+                            id: sessionLine
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 14
+                            width: parent.width - 28
+                            wrapMode: Text.Wrap
+                            font.pointSize: 10
+                            color: "#3DDC97"
+                            text: hostManager.sessionActive
+                                  ? "Сейчас подключено: " + hostManager.session.name +
+                                    (hostManager.session.address ? " · " + hostManager.session.address : "")
+                                  : ""
+                        }
+                    }
+
+                    BoxoButton {
+                        Layout.topMargin: 4
+                        primary: false
+                        implicitHeight: 38
+                        font.pointSize: 10
+                        text: "Доверенные устройства и пароли"
+                        onClicked: {
+                            window.settingsSection = 3
+                            window.showPage("settings")
+                        }
+                    }
+                }
+            }
+
             // Step 2: the PIN
             BoxoCard {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 Layout.alignment: Qt.AlignTop
+                visible: hostManager.external
                 implicitHeight: pinColumn.implicitHeight + 44
                 opacity: hostView.running ? 1.0 : 0.6
                 border.color: hostView.request !== null ? "#4FA3E3" : "#1D2C40"
@@ -516,7 +607,7 @@ Flickable {
         // --- Devices ---
         BoxoCard {
             width: parent.width
-            visible: hostView.running
+            visible: hostView.running && hostManager.external
 
             ColumnLayout {
                 width: parent.width

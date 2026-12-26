@@ -182,6 +182,8 @@ SOURCES += \
     backend/quickconnect.cpp \
     streaming/boxobubble.cpp \
     host/hostconfig.cpp \
+    host/hostsecurity.cpp \
+    host/authclient.cpp \
     host/hostagent.cpp \
     host/hostmanager.cpp \
     host/clipsync.cpp \
@@ -235,6 +237,8 @@ HEADERS += \
     backend/quickconnect.h \
     streaming/boxobubble.h \
     host/hostconfig.h \
+    host/hostsecurity.h \
+    host/authclient.h \
     host/hostagent.h \
     host/hostmanager.h \
     host/clipsync.h \

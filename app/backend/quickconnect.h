@@ -12,6 +12,7 @@
 class ComputerManager;
 class ComputerSeeker;
 class Session;
+class AuthClient;
 
 // BoxoLight: the whole "type an address, confirm the PIN, see the desktop" flow
 // in one object. It adds the host, pairs with it if needed, picks the desktop
@@ -25,6 +26,7 @@ public:
         Idle,
         Connecting,
         Pairing,
+        Authorizing,    // the host asks its user, or wants a code or a password from us
         Starting,
         Failed,
     };
@@ -38,6 +40,19 @@ public:
     Q_PROPERTY(QString hostAddress READ hostAddress NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
     Q_PROPERTY(QString lastAddress READ lastAddress CONSTANT)
+    // Authorizing: what can be typed ("code", "password", "totp"), whether
+    // somebody at the host may simply say yes, and what went wrong last time
+    Q_PROPERTY(QStringList authKinds READ authKinds NOTIFY stateChanged)
+    Q_PROPERTY(bool authWait READ authWait NOTIFY stateChanged)
+    Q_PROPERTY(QString authError READ authError NOTIFY stateChanged)
+    // Pairing: the host types the number in by itself, nothing to show
+    Q_PROPERTY(bool silentPairing READ silentPairing NOTIFY stateChanged)
+
+    QStringList authKinds() const { return m_AuthKinds; }
+    bool authWait() const { return m_AuthWait; }
+    QString authError() const { return m_AuthError; }
+    bool silentPairing() const { return m_SilentPairing; }
+    Q_INVOKABLE void submitAuth(QString kind, QString text);
 
     // Hosts we have connected to, most recent first. Each entry is a map with
     // "address", "name" (what the host calls itself), "alias" (what the user
@@ -87,6 +102,8 @@ private:
     void stopSeeking();
     void stopAppPolling();
     void beginPairing();
+    void legacyPairing();
+    void dropAuth();
     void startPairing();
     void beginLaunch();
     bool tryLaunch();
@@ -103,6 +120,11 @@ private:
     QTimer m_Timeout;
     bool m_PollingStarted;
     bool m_HandedOver = false;
+    AuthClient* m_Auth = nullptr;
+    QStringList m_AuthKinds;
+    bool m_AuthWait = false;
+    QString m_AuthError;
+    bool m_SilentPairing = false;
     quint64 m_Attempt = 0;
     QVariantList m_Hosts;
     QHash<QString, int> m_Online;

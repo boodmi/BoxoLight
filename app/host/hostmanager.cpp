@@ -1,8 +1,11 @@
 #include "hostmanager.h"
 #include "hostconfig.h"
+#include "hostsecurity.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QLocale>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -128,6 +131,7 @@ void HostManager::refresh()
         emit changed();
     }
     QString agentError = agent["error"].toString();
+    readSecurity(agent);
 
     bool listening = HostConfig::sunshineListening();
     bool starting = m_StartRequested.isValid() && m_StartRequested.elapsed() < 25000;
@@ -404,4 +408,219 @@ void HostManager::openWebUi()
 void HostManager::copyText(QString text)
 {
     QGuiApplication::clipboard()->setText(text);
+}
+
+// --- Security ---
+
+static QString seenText(qint64 when)
+{
+    if (when <= 0) {
+        return QString();
+    }
+    QDateTime time = QDateTime::fromMSecsSinceEpoch(when);
+    qint64 days = time.date().daysTo(QDate::currentDate());
+    if (days <= 0) {
+        return "сегодня в " + time.toString("HH:mm");
+    }
+    if (days == 1) {
+        return "вчера в " + time.toString("HH:mm");
+    }
+    return QLocale(QLocale::Russian).toString(time.date(), "d MMMM yyyy");
+}
+
+void HostManager::readSecurity(const QJsonObject& agent)
+{
+    QVariantMap session;
+    QJsonObject current = agent["session"].toObject();
+    if (!current.isEmpty()) {
+        session["fingerprint"] = current["fingerprint"].toString();
+        session["name"] = current["name"].toString();
+        session["user"] = current["user"].toString();
+        session["address"] = current["address"].toString();
+        session["trusted"] = current["trusted"].toBool();
+        qint64 since = (qint64)current["since"].toDouble();
+        session["since"] = since > 0 ? QDateTime::fromMSecsSinceEpoch(since).toString("HH:mm") : QString();
+    }
+
+    QJsonObject store = HostSecurity::load();
+    QJsonObject general = store["general"].toObject();
+    bool hasPassword = !general["password"].toObject().isEmpty();
+    bool hasTotp = !general["totp"].toString().isEmpty();
+
+    struct Entry { qint64 seen; QVariantMap map; };
+    QList<Entry> trusted, recent;
+    QJsonObject devices = store["devices"].toObject();
+    for (auto it = devices.begin(); it != devices.end(); ++it) {
+        QJsonObject device = it.value().toObject();
+        qint64 seen = (qint64)device["lastSeen"].toDouble();
+        QVariantMap map;
+        map["fingerprint"] = it.key();
+        map["name"] = device["name"].toString("Устройство");
+        map["user"] = device["user"].toString();
+        map["address"] = device["address"].toString();
+        map["seen"] = seenText(seen);
+        map["trusted"] = device["trusted"].toBool();
+        map["policy"] = device["policy"].toString("general");
+        map["hasPassword"] = !device["password"].toObject().isEmpty();
+        map["hasTotp"] = !device["totp"].toString().isEmpty();
+        (device["trusted"].toBool() ? trusted : recent).append({ seen, map });
+    }
+
+    auto sorted = [](QList<Entry>& list, int limit) {
+        std::sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) { return a.seen > b.seen; });
+        QVariantList out;
+        for (const Entry& entry : list) {
+            if (out.size() >= limit) {
+                break;
+            }
+            out.append(entry.map);
+        }
+        return out;
+    };
+    QVariantList trustedList = sorted(trusted, 200);
+    QVariantList recentList = sorted(recent, 12);
+
+    if (session != m_Session || hasPassword != m_HasPassword || hasTotp != m_HasTotp ||
+            trustedList != m_Trusted || recentList != m_Recent) {
+        m_Session = session;
+        m_HasPassword = hasPassword;
+        m_HasTotp = hasTotp;
+        m_Trusted = trustedList;
+        m_Recent = recentList;
+        emit securityChanged();
+    }
+}
+
+bool HostManager::changeSecurity(const QString& fingerprint, const std::function<void(QJsonObject&)>& change)
+{
+    // Asked again right here: the page may be a moment behind
+    QJsonObject agent = QJsonDocument::fromJson(HostConfig::agentCommand("status", 250)).object();
+    if (!agent["session"].toObject().isEmpty()) {
+        readSecurity(agent);
+        return false;
+    }
+
+    bool found = true;
+    bool ok = HostSecurity::modify([&](QJsonObject& store) {
+        if (fingerprint.isEmpty()) {
+            QJsonObject general = store["general"].toObject();
+            change(general);
+            store["general"] = general;
+            return;
+        }
+        QJsonObject devices = store["devices"].toObject();
+        if (!devices.contains(fingerprint)) {
+            found = false;
+            return;
+        }
+        QJsonObject device = devices[fingerprint].toObject();
+        change(device);
+        if (device.isEmpty()) {
+            devices.remove(fingerprint);
+        }
+        else {
+            devices[fingerprint] = device;
+        }
+        store["devices"] = devices;
+    });
+
+    readSecurity(agent);
+    return ok && found;
+}
+
+bool HostManager::setPassword(QString fingerprint, QString password)
+{
+    if (password.length() < 6) {
+        return false;
+    }
+    return changeSecurity(fingerprint, [&](QJsonObject& entry) {
+        entry["password"] = HostSecurity::makePassword(password);
+    });
+}
+
+bool HostManager::clearPassword(QString fingerprint)
+{
+    return changeSecurity(fingerprint, [](QJsonObject& entry) {
+        entry.remove("password");
+    });
+}
+
+QVariantMap HostManager::newTotp(QString fingerprint)
+{
+    QString secret = HostSecurity::newTotpSecret();
+    QString account = hostName();
+    if (!fingerprint.isEmpty()) {
+        QJsonObject device = HostSecurity::load()["devices"].toObject()[fingerprint].toObject();
+        account += " (" + device["name"].toString("устройство") + ")";
+    }
+
+    QString grouped;
+    for (int i = 0; i < secret.length(); i += 4) {
+        grouped += (i > 0 ? " " : "") + secret.mid(i, 4);
+    }
+
+    QVariantMap result;
+    result["secret"] = secret;
+    result["grouped"] = grouped;
+    result["uri"] = HostSecurity::totpUri(secret, account);
+    return result;
+}
+
+bool HostManager::confirmTotp(QString fingerprint, QString secret, QString code)
+{
+    code.remove(' ');
+    qint64 step = HostSecurity::totpStep();
+    bool match = false;
+    for (qint64 offset = -1; offset <= 1 && !secret.isEmpty(); offset++) {
+        match = match || HostSecurity::totpCode(secret, step + offset) == code;
+    }
+    if (!match) {
+        return false;
+    }
+    return changeSecurity(fingerprint, [&](QJsonObject& entry) {
+        entry["totp"] = secret;
+    });
+}
+
+bool HostManager::clearTotp(QString fingerprint)
+{
+    return changeSecurity(fingerprint, [](QJsonObject& entry) {
+        entry.remove("totp");
+    });
+}
+
+bool HostManager::setTrusted(QString fingerprint, bool trusted)
+{
+    if (fingerprint.isEmpty()) {
+        return false;
+    }
+    return changeSecurity(fingerprint, [&](QJsonObject& entry) {
+        entry["trusted"] = trusted;
+        if (!trusted) {
+            // What was set up for it goes with the trust
+            entry.remove("policy");
+            entry.remove("password");
+            entry.remove("totp");
+        }
+    });
+}
+
+bool HostManager::setPolicy(QString fingerprint, QString policy)
+{
+    if (fingerprint.isEmpty() || (policy != "general" && policy != "own" && policy != "none")) {
+        return false;
+    }
+    return changeSecurity(fingerprint, [&](QJsonObject& entry) {
+        entry["policy"] = policy;
+    });
+}
+
+bool HostManager::forgetDevice(QString fingerprint)
+{
+    if (fingerprint.isEmpty()) {
+        return false;
+    }
+    return changeSecurity(fingerprint, [](QJsonObject& entry) {
+        entry = QJsonObject();
+    });
 }

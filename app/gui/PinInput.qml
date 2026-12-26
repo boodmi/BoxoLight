@@ -1,13 +1,15 @@
 import QtQuick
 import QtQuick.Controls
 
-// BoxoLight: four boxes for the four digits of a PIN
+// BoxoLight: a box for every digit of a code
 FocusScope {
     id: pinInput
 
     property alias text: input.text
     property bool active: true
-    readonly property bool complete: input.text.length === 4
+    property int length: 4
+    property int boxWidth: 52
+    readonly property bool complete: input.text.length === pinInput.length
 
     signal accepted()
 
@@ -25,9 +27,9 @@ FocusScope {
         opacity: 0
         focus: true
         enabled: pinInput.active
-        maximumLength: 4
+        maximumLength: pinInput.length
         inputMethodHints: Qt.ImhDigitsOnly
-        validator: RegularExpressionValidator { regularExpression: /\d{0,4}/ }
+        validator: RegularExpressionValidator { regularExpression: /\d*/ }
         cursorVisible: false
         onAccepted: {
             if (pinInput.complete) {
@@ -41,13 +43,13 @@ FocusScope {
         spacing: 10
 
         Repeater {
-            model: 4
+            model: pinInput.length
 
             Rectangle {
                 readonly property bool current: input.activeFocus && pinInput.active &&
-                                                index === Math.min(input.text.length, 3)
+                                                index === Math.min(input.text.length, pinInput.length - 1)
 
-                width: 52
+                width: pinInput.boxWidth
                 height: 64
                 radius: 14
                 color: "#0B121C"
