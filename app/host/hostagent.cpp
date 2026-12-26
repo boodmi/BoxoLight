@@ -253,6 +253,12 @@ private:
         connect(m_Clip, &ClipLink::guestClosed, this, &Agent::onGuestClosed);
         connect(m_Clip, &ClipLink::linkPeer, this, &Agent::onLinkPeer);
         connect(m_Clip, &ClipLink::linkChanged, this, &Agent::onLinkChanged);
+        connect(m_Clip, &ClipLink::hostCommand, this, [this](QString command) {
+            if (command == "reconnect") {
+                // Changing the quality starts the stream again
+                m_ReconnectUntil = QDateTime::currentMSecsSinceEpoch() + 30000;
+            }
+        });
         {
             QFile certFile(id.certPath);
             if (certFile.open(QIODevice::ReadOnly)) {
@@ -924,6 +930,7 @@ private:
         if (!up && m_SessionUp) {
             m_SessionUp = false;
             m_SessionDown = QDateTime::currentMSecsSinceEpoch();
+            QTimer::singleShot(SESSION_END_MS + 100, this, [this]() { housekeeping(); });
         }
     }
 
@@ -959,6 +966,38 @@ private:
         }
     }
 
+    void endSession()
+    {
+        if (!m_SessionCert.isEmpty()) {
+            unpairCertificate(m_SessionCert);
+        }
+        m_SessionCert.clear();
+        m_SessionFingerprint.clear();
+        m_SessionInfo = QJsonObject();
+        m_SessionSince = 0;
+        m_ReconnectUntil = 0;
+    }
+
+    // The settings of who may come in have changed, and nobody is connected:
+    // whatever access is still held in the engine goes
+    void revokeAll()
+    {
+        if (m_SessionUp) {
+            return;
+        }
+        qInfo() << "Security settings changed: taking all access in the engine away";
+        endSession();
+        for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ++it) {
+            unpairCertificate(it->first);
+        }
+        m_Awaiting.clear();
+        m_Expected.clear();
+        const QJsonArray devices = pairedDevices();
+        for (const QJsonValue& value : devices) {
+            unpair(value["uuid"].toString());
+        }
+    }
+
     void housekeeping()
     {
         qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -986,14 +1025,27 @@ private:
             }
         }
 
-        // The session is over (a reconnect gets half a minute)
-        if (!m_SessionUp && !m_SessionCert.isEmpty() && now - m_SessionDown > 30000) {
+        // The session is over, and with it the access: whoever comes next is
+        // asked again, the same device too. Only a stream that said it starts
+        // again (another quality) gets the time to do it.
+        if (!m_SessionUp && !m_SessionCert.isEmpty() &&
+                now - m_SessionDown > SESSION_END_MS && now > m_ReconnectUntil) {
             qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is over";
-            unpairCertificate(m_SessionCert);
-            m_SessionCert.clear();
-            m_SessionFingerprint.clear();
-            m_SessionInfo = QJsonObject();
-            m_SessionSince = 0;
+            endSession();
+        }
+
+        // Nobody stays paired in the engine without a reason we know of. This
+        // also catches what a failed request to the engine has left behind.
+        if (m_Clean && m_Mode == "managed") {
+            const QJsonArray devices = pairedDevices();
+            for (const QJsonValue& value : devices) {
+                QSslCertificate certificate(value["cert"].toString().toUtf8());
+                QString fingerprint = HostSecurity::fingerprint(certificate);
+                if (fingerprint != m_SessionFingerprint && !m_Awaiting.contains(fingerprint)) {
+                    qInfo() << "Taking the access of" << value["name"].toString() << "away: no session of it";
+                    unpair(value["uuid"].toString());
+                }
+            }
         }
 
         for (auto it = m_Expected.begin(); it != m_Expected.end(); ) {
@@ -1069,6 +1121,11 @@ private:
                     socket->write("ok\n");
                     socket->flush();
                 }
+                else if (command == "revoke") {
+                    revokeAll();
+                    socket->write("ok\n");
+                    socket->flush();
+                }
                 else if (command == "quit") {
                     socket->write("ok\n");
                     socket->flush();
@@ -1090,7 +1147,8 @@ private:
         }
     }
 
-    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000 };
+    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000, SESSION_END_MS = 2500 };
+    qint64 m_ReconnectUntil = 0;
 
     QHash<quint64, Guest> m_Guests;
     QHash<QString, qint64> m_Expected;                       // address -> until

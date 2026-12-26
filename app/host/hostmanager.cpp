@@ -524,6 +524,8 @@ bool HostManager::changeSecurity(const QString& fingerprint, const std::function
         store["devices"] = devices;
     });
 
+    // Access that was given under the old settings doesn't outlive them
+    HostConfig::agentCommand("revoke", 1000);
     readSecurity(agent);
     return ok && found;
 }

@@ -652,6 +652,11 @@ void BoxoBubble::perform(const MenuItem& item)
             // The bitrate is fixed when the stream starts, so start it again
             m_Preferences->bitrateKbps = qualityBitrate(item.value);
             m_Preferences->save();
+            // The host takes the access away the moment a session ends; this
+            // one comes right back, so it is asked to hold the door
+            if (m_Clip != nullptr) {
+                m_Clip->sendCommand("reconnect");
+            }
             if (BoxoShell::startSession(m_ReconnectAddress, 2500)) {
                 m_Input->performSpecialKeyCombo(SdlInputHandler::KeyComboQuit);
             }

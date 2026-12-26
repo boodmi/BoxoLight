@@ -270,6 +270,8 @@ signals:
     void forgetRequested(quint64 id, QByteArray certPem, QString address, bool known);
     void guestMessage(quint64 id, QJsonObject message, QByteArray certPem, QString address);
     void guestClosed(quint64 id);
+    // Host side: the connected device said something to the agent ("reconnect")
+    void hostCommand(QString command);
     void linkPeer(QByteArray certPem, QString address);
     void linkChanged(bool up);
 

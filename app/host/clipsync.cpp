@@ -1565,6 +1565,7 @@ void ClipLink::onCommandReceived(QString command)
     }
 
     qInfo() << "Clipboard: command" << command;
+    emit hostCommand(command);
     if (command == "lock") {
 #ifdef Q_OS_WIN32
         LockWorkStation();
