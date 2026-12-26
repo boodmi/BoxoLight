@@ -161,6 +161,11 @@ public:
     }
 
     QString iconName() override { return m_Path; }
+
+    // "No pixels": the tray is then sent the name of the file alone. With
+    // pixels next to it the panel of GNOME prefers them and squeezes the
+    // picture into a square, which leaves a pill a few pixels high.
+    bool isNull() override { return true; }
     QIconEngine* clone() const override { return new FileIconEngine(m_Path, m_Image); }
 
 private:
@@ -180,10 +185,10 @@ static QImage labelImage(const QString& label)
     font.setPixelSize(13);
     font.setWeight(QFont::DemiBold);
     QFontMetrics metrics(font);
-    QString text = metrics.elidedText(label, Qt::ElideRight, 180);
+    QString text = metrics.elidedText(label, Qt::ElideRight, 220);
 
-    int padLeft = 6, gap = 6, padRight = 10;
-    int width = padLeft + logo.width() + gap + metrics.horizontalAdvance(text) + padRight;
+    int padLeft = 9, gap = 9, padRight = 16;
+    int width = qMax(120, padLeft + logo.width() + gap + metrics.horizontalAdvance(text) + padRight);
 
     QImage image(width, height, QImage::Format_ARGB32);
     image.fill(Qt::transparent);
