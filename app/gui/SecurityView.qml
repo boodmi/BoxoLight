@@ -56,6 +56,9 @@ Item {
             else if (what === "password") {
                 passwordDialog.ask("")
             }
+            else if (what === "none") {
+                noneDialog.ask({ name: "Ноутбук", fingerprint: "" })
+            }
             else if (what === "trust") {
                 trustDialog.ask({ name: "Ноутбук", fingerprint: "" })
             }
@@ -200,9 +203,9 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.6
                     font.pointSize: 10
-                    text: "Новое устройство входит, когда вы нажмёте «Подтвердить» в окошке запроса или сообщите код из него. " +
-                          "Постоянный пароль и приложение-аутентификатор — ещё два способа войти, без вас у компьютера. " +
-                          "Если что-то из них настроено, это спрашивают и у доверенных устройств."
+                    text: "При каждом подключении в углу экрана появляется окошко запроса: «Подтвердить», «Отклонить» и код, " +
+                          "который можно сообщить подключающемуся. Постоянный пароль и приложение-аутентификатор — " +
+                          "ещё два способа войти, когда у компьютера никого нет. Они действуют для всех устройств."
                 }
 
                 MethodRow {
@@ -264,8 +267,8 @@ Item {
                     opacity: 0.6
                     font.pointSize: 10
                     text: hostManager.trustedDevices.length === 0
-                          ? "Пока никому. Доверенное устройство подключается без окошка запроса. Доверить можно устройство из списка ниже — после того как оно хотя бы раз подключилось."
-                          : "Подключаются без окошка запроса. Для каждого можно выбрать, что у него спрашивать."
+                          ? "Пока никому. Доверенному устройству можно задать свой пароль или аутентификатор либо разрешить входить без запроса. Доверить можно устройство из списка ниже — после того как оно хотя бы раз подключилось."
+                          : "Окошко запроса появляется и для них. Для каждого можно задать свой пароль или аутентификатор — или разрешить входить без запроса."
                 }
 
                 Repeater {
@@ -338,7 +341,7 @@ Item {
                                     model: [
                                         { id: "general", text: "Как у всех и свой" },
                                         { id: "own", text: "Только свой" },
-                                        { id: "none", text: "Ничего не спрашивать" }
+                                        { id: "none", text: "Впускать без запроса" }
                                     ]
 
                                     TabChip {
@@ -347,7 +350,10 @@ Item {
                                         text: modelData.text
                                         selected: deviceBox.device.policy === modelData.id
                                         onClicked: {
-                                            if (!hostManager.setPolicy(deviceBox.device.fingerprint, modelData.id)) {
+                                            if (modelData.id === "none" && deviceBox.device.policy !== "none") {
+                                                noneDialog.ask(deviceBox.device)
+                                            }
+                                            else if (!hostManager.setPolicy(deviceBox.device.fingerprint, modelData.id)) {
                                                 security.failed()
                                             }
                                         }
@@ -362,20 +368,20 @@ Item {
                                 readonly property bool ownSet: deviceBox.device.hasPassword || deviceBox.device.hasTotp
                                 readonly property bool generalSet: hostManager.hasPassword || hostManager.hasTotp
                                 readonly property bool stuck: deviceBox.device.policy === "own" && !ownSet
-                                color: stuck ? "#FF8A8A" : Material.foreground
-                                opacity: stuck ? 1.0 : 0.6
+                                color: deviceBox.device.policy === "none" ? "#F2C94C" : Material.foreground
+                                opacity: deviceBox.device.policy === "none" ? 1.0 : 0.6
                                 text: {
                                     if (deviceBox.device.policy === "none") {
-                                        return "Подключается сразу: ни пароля, ни кода, ни подтверждения."
+                                        return "Подключается сразу: ни пароля, ни кода, ни подтверждения. Окошко только сообщит об этом и предложит «Отключить»."
                                     }
                                     if (deviceBox.device.policy === "own") {
-                                        return ownSet ? "Подойдёт только то, что задано ниже для этого устройства."
-                                                      : "Свой способ не задан — устройство не сможет подключиться, пока вы его не зададите."
+                                        return ownSet ? "Кроме окошка запроса подойдёт только то, что задано ниже для этого устройства; общий пароль и код — нет."
+                                                      : "Свой способ не задан: войдёт только через окошко запроса."
                                     }
                                     if (generalSet || ownSet) {
-                                        return "Подойдёт и общий пароль или код, и то, что задано для этого устройства."
+                                        return "Кроме окошка запроса подойдёт и общий пароль или код, и то, что задано для этого устройства."
                                     }
-                                    return "Общего пароля нет, своего тоже — подключается сразу."
+                                    return "Ни общего, ни своего способа нет: войдёт только через окошко запроса."
                                 }
                             }
 
@@ -437,7 +443,7 @@ Item {
                     font.pointSize: 10
                     text: hostManager.recentDevices.length === 0
                           ? "Здесь появятся устройства, которым вы разрешили подключиться."
-                          : "Эти устройства каждый раз спрашивают разрешения. Доверить можно, когда к компьютеру никто не подключён."
+                          : "Входят через окошко запроса или по общему паролю и коду. Доверить можно, когда к компьютеру никто не подключён."
                 }
 
                 Repeater {
@@ -579,8 +585,8 @@ Item {
                 wrapMode: Text.Wrap
                 font.pointSize: 10
                 color: "#F2C94C"
-                text: "Это устройство будет подключаться к компьютеру без вашего разрешения: без окошка запроса и без кода, " +
-                      "в любое время, пока BoxoLight принимает подключения."
+                text: "Доверенному устройству можно задать свой пароль или аутентификатор — или разрешить входить " +
+                      "вообще без запроса. Доверяйте только своим устройствам."
             }
 
             Label {
@@ -588,12 +594,10 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "О подключении сообщит только короткое уведомление " +
-                      (Qt.platform.os === "windows" ? "в трее." : "вверху экрана.") +
-                      (hostManager.hasPassword || hostManager.hasTotp
-                       ? " Общий пароль или код аутентификатора у него по-прежнему спросят — это можно изменить после."
-                       : " Потом для него можно задать отдельный пароль.") +
-                      " Доверяйте только своим устройствам."
+                text: "Само по себе доверие ничего не открывает: окошко запроса появляется, как и раньше. " +
+                      "Если выберете «Впускать без запроса», устройство будет подключаться в любое время без вашего " +
+                      "разрешения — окошко " + (Qt.platform.os === "windows" ? "и сообщение в трее" : "вверху экрана") +
+                      " только сообщит об этом."
             }
 
             RowLayout {
@@ -612,6 +616,73 @@ Item {
                     onClicked: {
                         trustDialog.close()
                         if (!hostManager.setTrusted(trustDialog.device.fingerprint, true)) {
+                            security.failed()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Let a device in without a question ---
+    NavigableDialog {
+        id: noneDialog
+        width: Math.min(window.width - 60, 520)
+        padding: 26
+
+        property var device: ({})
+
+        function ask(what) {
+            device = what
+            open()
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "Впускать «" + (noneDialog.device.name || "") + "» без запроса?"
+                font.pointSize: 15
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pointSize: 10
+                color: "#F2C94C"
+                text: "Это устройство будет подключаться к компьютеру без вашего разрешения: без подтверждения, кода и пароля, " +
+                      "в любое время, пока BoxoLight принимает подключения."
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.7
+                font.pointSize: 10
+                text: "О подключении сообщит только окошко в углу экрана" +
+                      (Qt.platform.os === "windows" ? " и сообщение в трее" : "") +
+                      " — в нём можно нажать «Отключить». Включайте это только для своих устройств."
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.topMargin: 6
+                spacing: 10
+
+                BoxoButton {
+                    primary: false
+                    text: "Отмена"
+                    onClicked: noneDialog.close()
+                }
+
+                BoxoButton {
+                    text: "Впускать без запроса"
+                    onClicked: {
+                        noneDialog.close()
+                        if (!hostManager.setPolicy(noneDialog.device.fingerprint, "none")) {
                             security.failed()
                         }
                     }

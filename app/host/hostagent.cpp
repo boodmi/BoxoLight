@@ -696,32 +696,43 @@ private:
             m_Guests[id] = guest;
             Guest& stored = m_Guests[id];
 
-            if (stored.trusted) {
-                if (policy == "none" || (stored.methods.isEmpty() && !lockedOut && policy != "own")) {
-                    grant(stored, "trusted");
-                    return;
-                }
-                if (stored.methods.isEmpty()) {
-                    // Has to show something it can't show right now
-                    deny(stored, lockedOut ? "locked" : "nomethod");
-                    return;
-                }
+            if (stored.trusted && policy == "none") {
+                // The one case nobody is asked in: the user has said so for
+                // this device. The window still comes up, to tell and to
+                // offer the way back.
+                grant(stored, "trusted");
+                m_Notice = QJsonObject();
+                m_Notice["id"] = "notice";
+                m_Notice["notice"] = true;
+                m_Notice["name"] = stored.name;
+                m_Notice["user"] = stored.user;
+                m_Notice["address"] = stored.address;
+                m_NoticeUntil = QDateTime::currentMSecsSinceEpoch() + NOTICE_LIFETIME_MS;
+                showPrompt();
+                return;
             }
-            else {
-                int waiting = 0;
-                for (const Guest& other : std::as_const(m_Guests)) {
-                    waiting += other.waiting ? 1 : 0;
-                }
-                if (waiting >= 3) {
-                    deny(stored, "busy");
-                    return;
-                }
+
+            // Everybody else is shown to the user, always: the window with
+            // "confirm" and "decline" and the code to tell. A password or an
+            // authenticator, where set up, are further ways in, not a way
+            // around the window.
+            int waiting = 0;
+            for (const Guest& other : std::as_const(m_Guests)) {
+                waiting += other.waiting ? 1 : 0;
+            }
+            if (waiting >= 3) {
+                deny(stored, "busy");
+                return;
+            }
+            if (!lockedOut) {
+                // After too many wrong guesses only the button is left
                 stored.code = HostSecurity::randomDigits(6);
                 stored.methods.prepend("code");
-                stored.waiting = true;
-                qInfo() << "Request to connect from" << address << stored.name << stored.user;
-                showPrompt();
             }
+            stored.waiting = true;
+            qInfo() << "Request to connect from" << address << stored.name << stored.user
+                    << (stored.trusted ? "(trusted)" : "") << stored.methods;
+            showPrompt();
 
             reply["t"] = "challenge";
             reply["nonce"] = QString::fromLatin1(stored.nonce);
@@ -934,7 +945,7 @@ private:
 
     void refreshPrompt()
     {
-        if (promptGuest() != nullptr) {
+        if (promptGuest() != nullptr || QDateTime::currentMSecsSinceEpoch() < m_NoticeUntil) {
             showPrompt();
         }
     }
@@ -950,6 +961,10 @@ private:
             state["code"] = guest->code;
             state["left"] = (int)qMax<qint64>(0, (guest->created + REQUEST_LIFETIME_MS -
                                                   QDateTime::currentMSecsSinceEpoch()) / 1000);
+            state["trusted"] = guest->trusted;
+        }
+        else if (QDateTime::currentMSecsSinceEpoch() < m_NoticeUntil) {
+            state = m_Notice;
         }
         return QJsonDocument(state).toJson(QJsonDocument::Compact);
     }
@@ -1065,6 +1080,12 @@ private:
             m_SessionUp = false;
             endSession();
         }
+        // And whoever was let in and is still on the way
+        for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ++it) {
+            enableCertificate(it->first, false);
+        }
+        m_Awaiting.clear();
+        m_Expected.clear();
     }
 
     void revokeAll()
@@ -1201,7 +1222,14 @@ private:
                 }
                 else if (command.startsWith("answer ")) {
                     const QList<QByteArray> parts = command.split(' ');
-                    if (parts.size() == 3) {
+                    if (parts.size() == 3 && parts[1] == "notice") {
+                        // "It connects without a question" was read - or undone
+                        m_NoticeUntil = 0;
+                        if (parts[2] != "allow") {
+                            kick();
+                        }
+                    }
+                    else if (parts.size() == 3) {
                         promptAnswer(parts[1].toULongLong(), parts[2] == "allow");
                     }
                     socket->write("ok\n");
@@ -1238,7 +1266,9 @@ private:
         }
     }
 
-    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000, SESSION_END_MS = 4000 };
+    enum { REQUEST_LIFETIME_MS = 2 * 60 * 1000, SESSION_END_MS = 4000, NOTICE_LIFETIME_MS = 12000 };
+    QJsonObject m_Notice;
+    qint64 m_NoticeUntil = 0;
     qint64 m_ReconnectUntil = 0;
 
     QHash<quint64, Guest> m_Guests;

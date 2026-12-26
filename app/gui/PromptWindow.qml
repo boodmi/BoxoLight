@@ -11,6 +11,9 @@ Window {
 
     property var request: ({})
     readonly property bool has: request.id !== undefined
+    // A device the user lets in without a question has come: told, not asked
+    readonly property bool notice: request.notice === true
+    readonly property string code: request.code || ""
     property int misses: 0
 
     width: 348
@@ -102,13 +105,24 @@ Window {
                 Layout.fillWidth: true
                 font.pointSize: 9
                 opacity: 0.6
-                text: "Хочет подключиться. Код для него:"
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                text: prompt.notice ? "Доверенное устройство подключается без запроса — так вы для него настроили."
+                    : prompt.code.length > 0 ? (prompt.request.trusted ? "Доверенное. Хочет подключиться. Код для него:"
+                                                                       : "Хочет подключиться. Код для него:")
+                    : "Хочет подключиться. Слишком много неверных кодов — впустить можно только кнопкой."
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: prompt.code.length === 0
             }
 
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 52
+                visible: prompt.code.length > 0
                 radius: 12
                 color: "#0B121C"
                 border.width: 1
@@ -121,7 +135,7 @@ Window {
                     font.letterSpacing: 6
                     color: "#4FA3E3"
                     text: {
-                        var code = prompt.request.code || ""
+                        var code = prompt.code
                         return code.length === 6 ? code.substring(0, 3) + " " + code.substring(3) : code
                     }
                 }
@@ -149,7 +163,7 @@ Window {
                     implicitHeight: 38
                     primary: false
                     danger: true
-                    text: "Отклонить"
+                    text: prompt.notice ? "Отключить" : "Отклонить"
                     enabled: prompt.has
                     onClicked: {
                         bridge.answer(prompt.request.id, false)
@@ -160,7 +174,7 @@ Window {
                 BoxoButton {
                     Layout.fillWidth: true
                     implicitHeight: 38
-                    text: "Подтвердить"
+                    text: prompt.notice ? "Хорошо" : "Подтвердить"
                     enabled: prompt.has
                     onClicked: {
                         bridge.answer(prompt.request.id, true)
