@@ -6,10 +6,11 @@ AbstractButton {
     id: tab
 
     property bool selected: false
+    property int sidePadding: 16
 
     hoverEnabled: true
     implicitHeight: 36
-    implicitWidth: tabLabel.implicitWidth + 32
+    implicitWidth: tabLabel.implicitWidth + 2 * sidePadding
 
     background: Rectangle {
         radius: 18

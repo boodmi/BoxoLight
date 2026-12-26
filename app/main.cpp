@@ -1,5 +1,7 @@
 #include <QGuiApplication>
 #include "host/hostagent.h"
+#include <QImage>
+#include <QPainter>
 #include "host/hostsecurity.h"
 #include "host/hostmanager.h"
 #include "host/boxoshell.h"
@@ -64,6 +66,7 @@
 #include <openssl/ssl.h>
 #endif
 
+#include "streaming/video/overlaymanager.h"
 #include "cli/listapps.h"
 #include "cli/quitstream.h"
 #include "cli/startstream.h"
@@ -1145,6 +1148,42 @@ int main(int argc, char *argv[])
         engine.rootContext()->setContextProperty("sessionDelay", qEnvironmentVariableIntValue("BOXOLIGHT_SESSION_DELAY"));
         HostManager* hostManager = new HostManager(&app);
         engine.rootContext()->setContextProperty("hostManager", hostManager);
+
+        // For the tests: pictures of the panels drawn over the stream
+        // (the statistics and a warning), on something like a desktop
+        QString overlayShot = qEnvironmentVariable("BOXOLIGHT_OVERLAY_SHOT");
+        if (!overlayShot.isEmpty()) {
+            struct Dummy : Overlay::IOverlayRenderer { void notifyOverlayUpdated(Overlay::OverlayType) override {} } dummy;
+            Overlay::OverlayManager manager;
+            manager.setOverlayRenderer(&dummy);
+            QImage desk(900, 520, QImage::Format_ARGB32);
+            {
+                QPainter painter(&desk);
+                QLinearGradient gradient(0, 0, 900, 520);
+                gradient.setColorAt(0, QColor("#d9e6f2"));
+                gradient.setColorAt(0.5, QColor("#3d7ab8"));
+                gradient.setColorAt(1, QColor("#1b2430"));
+                painter.fillRect(desk.rect(), gradient);
+                auto put = [&](Overlay::OverlayType type, const char* text, bool bottom) {
+                    manager.updateOverlayText(type, text);
+                    manager.setOverlayState(type, true);
+                    if (SDL_Surface* surface = manager.getUpdatedOverlaySurface(type)) {
+                        QImage panel((const uchar*)surface->pixels, surface->w, surface->h, surface->pitch, QImage::Format_ARGB32);
+                        painter.drawImage(0, bottom ? desk.height() - surface->h : 0, panel);
+                        SDL_FreeSurface(surface);
+                    }
+                };
+                put(Overlay::OverlayDebug,
+                    "Видео: 1920x1080, 59.94 кадр/с, HEVC\nСкорость потока: 18.4 Мбит/с (пик за 10 с: 23.1)\n"
+                    "Кадров из сети: 59.94 в секунду\nДекодируется: 59.94 в секунду\nВыводится на экран: 59.94 в секунду\n"
+                    "Задержка на том компьютере: 4.2 мс (от 2.1 до 9.8)\nПотеряно в сети: 0.00%\n"
+                    "Пропущено из-за неровной сети: 0.12%\nЗадержка сети: 12 мс (разброс 3 мс)\n"
+                    "Декодирование кадра: 1.85 мс\nКадр ждёт в очереди: 0.40 мс\nВывод кадра (с ожиданием монитора): 6.10 мс\n", false);
+                put(Overlay::OverlayStatusUpdate, "Медленное соединение\nВыберите качество пониже в настройках", true);
+            }
+            desk.save(overlayShot);
+            return 0;
+        }
 
         // For the tests: the security page's buttons without the page.
         // "password <fingerprint|-> <text>", "trust <fingerprint> 0|1", ...

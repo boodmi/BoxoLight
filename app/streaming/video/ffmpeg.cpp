@@ -887,9 +887,9 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
             ret = snprintf(&output[offset],
                            length - offset,
-                           "Video stream: %dx%d %.2f FPS (Codec: %s)\n"
+                           "Видео: %dx%d, %.2f кадр/с, %s\n"
 #ifdef DISPLAY_BITRATE
-                           "Bitrate: %.1f Mbps, Peak (%us): %.1f\n"
+                           "Скорость потока: %.1f Мбит/с (пик за %u с: %.1f)\n"
 #endif
                            ,
                            m_VideoDecoderCtx->width,
@@ -913,9 +913,9 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
         ret = snprintf(&output[offset],
                        length - offset,
-                       "Incoming frame rate from network: %.2f FPS\n"
-                       "Decoding frame rate: %.2f FPS\n"
-                       "Rendering frame rate: %.2f FPS\n",
+                       "Кадров из сети: %.2f в секунду\n"
+                       "Декодируется: %.2f в секунду\n"
+                       "Выводится на экран: %.2f в секунду\n",
                        stats.receivedFps,
                        stats.decodedFps,
                        stats.renderedFps);
@@ -930,10 +930,10 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
     if (stats.framesWithHostProcessingLatency > 0) {
         ret = snprintf(&output[offset],
                        length - offset,
-                       "Host processing latency min/max/average: %.1f/%.1f/%.1f ms\n",
+                       "Задержка на том компьютере: %.1f мс (от %.1f до %.1f)\n",
+                       (float)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency,
                        (float)stats.minHostProcessingLatency / 10,
-                       (float)stats.maxHostProcessingLatency / 10,
-                       (float)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency);
+                       (float)stats.maxHostProcessingLatency / 10);
         if (ret < 0 || ret >= length - offset) {
             SDL_assert(false);
             return;
@@ -943,23 +943,23 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
     }
 
     if (stats.renderedFrames != 0) {
-        char rttString[32];
+        char rttString[96];
 
         if (stats.lastRtt != 0) {
-            snprintf(rttString, sizeof(rttString), "%u ms (variance: %u ms)", stats.lastRtt, stats.lastRttVariance);
+            snprintf(rttString, sizeof(rttString), "%u мс (разброс %u мс)", stats.lastRtt, stats.lastRttVariance);
         }
         else {
-            snprintf(rttString, sizeof(rttString), "N/A");
+            snprintf(rttString, sizeof(rttString), "нет данных");
         }
 
         ret = snprintf(&output[offset],
                        length - offset,
-                       "Frames dropped by your network connection: %.2f%%\n"
-                       "Frames dropped due to network jitter: %.2f%%\n"
-                       "Average network latency: %s\n"
-                       "Average decoding time: %.2f ms\n"
-                       "Average frame queue delay: %.2f ms\n"
-                       "Average rendering time (including monitor V-sync latency): %.2f ms\n",
+                       "Потеряно в сети: %.2f%%\n"
+                       "Пропущено из-за неровной сети: %.2f%%\n"
+                       "Задержка сети: %s\n"
+                       "Декодирование кадра: %.2f мс\n"
+                       "Кадр ждёт в очереди: %.2f мс\n"
+                       "Вывод кадра (с ожиданием монитора): %.2f мс\n",
                        (float)stats.networkDroppedFrames / stats.totalFrames * 100,
                        (float)stats.pacerDroppedFrames / stats.decodedFrames * 100,
                        rttString,

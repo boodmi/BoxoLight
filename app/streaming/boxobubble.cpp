@@ -249,10 +249,6 @@ void BoxoBubble::buildMenu()
     addItem(ActionFullScreen, tr("Полный экран"), "Ctrl+Alt+Shift+X", true, !!(windowFlags & SDL_WINDOW_FULLSCREEN));
     addItem(ActionMonitorPage, tr("Монитор"), "›");
     m_Items.last().keepOpen = true;
-    if (!m_ReconnectAddress.isEmpty()) {
-        addItem(ActionQualityPage, tr("Качество: %1").arg(tr(k_QualityNames[qualityPreset()])), "›");
-        m_Items.last().keepOpen = true;
-    }
     addItem(ActionSystemKeys, tr("Перехват клавиш"), "Ctrl+Alt+Shift+K", true, m_Input->isSystemKeyCaptureEnabled());
     addItem(ActionGameMouse, tr("Игровая мышь"), "Ctrl+Alt+Shift+M", true, false);
     addItem(ActionStats, tr("Статистика"), "Ctrl+Alt+Shift+S", true, statsShown);

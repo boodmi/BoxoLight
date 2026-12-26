@@ -297,10 +297,7 @@ Flickable {
                                 StreamingPreferences.width = selectedWidth
                                 StreamingPreferences.height = selectedHeight
 
-                                if (StreamingPreferences.autoAdjustBitrate) {
-                                    StreamingPreferences.bitrateKbps = slider.defaultBitrateKbps
-                                    slider.value = StreamingPreferences.bitrateKbps
-                                }
+                                slider.applyPreset()
                             }
 
                             lastIndexValue = currentIndex
@@ -462,10 +459,7 @@ Flickable {
                             if (StreamingPreferences.fps !== selectedFps) {
                                 StreamingPreferences.fps = selectedFps
 
-                                if (StreamingPreferences.autoAdjustBitrate) {
-                                    StreamingPreferences.bitrateKbps = slider.defaultBitrateKbps
-                                    slider.value = StreamingPreferences.bitrateKbps
-                                }
+                                slider.applyPreset()
                             }
 
                             lastIndexValue = currentIndex
@@ -678,66 +672,102 @@ Flickable {
 
                 Label {
                     width: parent.width
-                    id: bitrateTitle
-                    text: qsTr("Video bitrate:")
+                    text: "Качество картинки"
                     font.pointSize: 11
                     wrapMode: Text.Wrap
+                }
+
+                Flow {
+                    width: parent.width
+                    spacing: 2
+
+                    Repeater {
+                        model: ["Производительность", "Баланс", "Качество", "Своё"]
+
+                        TabChip {
+                            sidePadding: 11
+                            implicitHeight: 34
+                            text: modelData
+                            selected: StreamingPreferences.qualityPreset === index
+                            onClicked: {
+                                StreamingPreferences.qualityPreset = index
+                                slider.applyPreset()
+                            }
+                        }
+                    }
                 }
 
                 Label {
                     width: parent.width
                     id: bitrateDesc
-                    text: qsTr("Lower the bitrate on slower connections. Raise the bitrate to increase image quality.")
                     font.pointSize: 9
+                    opacity: 0.7
                     wrapMode: Text.Wrap
+                    text: {
+                        switch (StreamingPreferences.qualityPreset) {
+                        case 0: return "Меньше трафика и задержек: для медленного или мобильного интернета. Картинка проще."
+                        case 1: return "Скорость подбирается под разрешение и частоту кадров. Подходит в большинстве случаев."
+                        case 2: return "Самая чёткая картинка: для локальной сети и быстрого интернета."
+                        default: return "Скорость задаёте вы ползунком ниже — например, под скорость своего интернета."
+                        }
+                    }
                 }
 
-                Row {
+                Label {
                     width: parent.width
-                    spacing: 5
+                    id: bitrateTitle
+                    font.pointSize: 10
+                    wrapMode: Text.Wrap
+                    text: "Скорость потока: " + (slider.value / 1000.0) + " Мбит/с"
+                }
 
-                    Slider {
-                        id: slider
+                Slider {
+                    id: slider
 
-                        property int defaultBitrateKbps: Math.max(from, Math.min(StreamingPreferences.getDefaultBitrate(StreamingPreferences.width,
-                                                                                                                         StreamingPreferences.height,
-                                                                                                                         StreamingPreferences.fps,
-                                                                                                                         StreamingPreferences.enableYUV444),
-                                                                                 to))
+                    property int defaultBitrateKbps: Math.max(from, Math.min(StreamingPreferences.getDefaultBitrate(StreamingPreferences.width,
+                                                                                                                     StreamingPreferences.height,
+                                                                                                                     StreamingPreferences.fps,
+                                                                                                                     StreamingPreferences.enableYUV444),
+                                                                             to))
 
-                        value: StreamingPreferences.bitrateKbps
-
-                        stepSize: 500
-                        from : 500
-                        to: StreamingPreferences.unlockBitrate ? 500000 : 150000
-
-                        snapMode: "SnapOnRelease"
-                        width: Math.min(bitrateDesc.implicitWidth, parent.width - (resetBitrateButton.visible ? resetBitrateButton.width + parent.spacing : 0))
-
-                        onValueChanged: {
-                            bitrateTitle.text = qsTr("Video bitrate: %1 Mbps").arg(value / 1000.0)
-                            StreamingPreferences.bitrateKbps = value
+                    // What a preset means for the chosen resolution and frame rate
+                    function presetKbps(preset) {
+                        var kbps = defaultBitrateKbps
+                        if (preset === 0) {
+                            kbps = Math.max(1000, defaultBitrateKbps / 3)
                         }
-
-                        onMoved: {
-                            StreamingPreferences.autoAdjustBitrate = false
+                        else if (preset === 2) {
+                            kbps = Math.min(150000, defaultBitrateKbps * 5 / 2)
                         }
+                        return Math.round(kbps / 500) * 500
+                    }
 
-                        Component.onCompleted: {
-                            // Refresh the text after translations change
-                            languageChanged.connect(valueChanged)
+                    // The presets follow the resolution; the user's own number stays
+                    function applyPreset() {
+                        StreamingPreferences.autoAdjustBitrate = StreamingPreferences.qualityPreset < 3
+                        if (StreamingPreferences.qualityPreset < 3) {
+                            StreamingPreferences.bitrateKbps = presetKbps(StreamingPreferences.qualityPreset)
+                            value = StreamingPreferences.bitrateKbps
                         }
                     }
 
-                    Button {
-                        id: resetBitrateButton
-                        text: qsTr("Use Default (%1 Mbps)").arg(slider.defaultBitrateKbps / 1000.0)
-                        visible: StreamingPreferences.bitrateKbps !== slider.defaultBitrateKbps
-                        onClicked: {
-                            StreamingPreferences.bitrateKbps = slider.defaultBitrateKbps
-                            StreamingPreferences.autoAdjustBitrate = true
-                            slider.value = slider.defaultBitrateKbps
-                        }
+                    value: StreamingPreferences.bitrateKbps
+
+                    stepSize: 500
+                    from : 500
+                    to: StreamingPreferences.unlockBitrate ? 500000 : 150000
+
+                    snapMode: "SnapOnRelease"
+                    width: Math.min(parent.width, 520)
+
+                    onValueChanged: {
+                        StreamingPreferences.bitrateKbps = value
+                    }
+
+                    onMoved: {
+                        // Touched by hand: it is the user's own now
+                        StreamingPreferences.qualityPreset = 3
+                        StreamingPreferences.autoAdjustBitrate = false
                     }
                 }
 
@@ -1982,10 +2012,7 @@ Flickable {
                         // This is called on init, so only reset to default bitrate when checked state changes.
                         if (StreamingPreferences.enableYUV444 != checked) {
                             StreamingPreferences.enableYUV444 = checked
-                            if (StreamingPreferences.autoAdjustBitrate) {
-                                StreamingPreferences.bitrateKbps = slider.defaultBitrateKbps
-                                slider.value = StreamingPreferences.bitrateKbps
-                            }
+                            slider.applyPreset()
                         }
                     }
 

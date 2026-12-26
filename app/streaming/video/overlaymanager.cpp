@@ -1,7 +1,12 @@
 #include "overlaymanager.h"
 #include "path.h"
 
+#include <QGuiApplication>
+#include <QImage>
+#include <QPainter>
+#include <QPainterPath>
 #include <QString>
+#include <QStringList>
 
 #include <string.h>
 
@@ -169,39 +174,10 @@ void OverlayManager::notifyOverlayUpdated(OverlayType type)
         return;
     }
 
-    // Construct the required font to render the overlay
-    if (m_Overlays[type].font == nullptr) {
-        if (m_FontData.isEmpty()) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "SDL overlay font failed to load");
-            return;
-        }
-
-        // m_FontData must stay around until the font is closed
-        m_Overlays[type].font = TTF_OpenFontRW(SDL_RWFromConstMem(m_FontData.constData(), m_FontData.size()),
-                                               1,
-                                               m_Overlays[type].fontSize);
-        if (m_Overlays[type].font == nullptr) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "TTF_OpenFont() failed: %s",
-                        TTF_GetError());
-
-            // Can't proceed without a font
-            return;
-        }
-    }
-
     // Exchange the old surface with the new one
     SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr(
         (void**)&m_Overlays[type].surface,
-        m_Overlays[type].enabled ?
-            // The _Wrapped variant is required for line breaks to work
-            RenderTextOutlinedWrapped(m_Overlays[type].font,
-                                      m_Overlays[type].text,
-                                      m_Overlays[type].color,
-                                      {0, 0, 0, 255},
-                                      4,
-                                      1024)
+        m_Overlays[type].enabled ? renderPanel(type, m_Overlays[type].text)
             : nullptr);
 
     // Notify the renderer
@@ -256,3 +232,103 @@ SDL_Surface* OverlayManager::RenderTextOutlinedWrapped(TTF_Font* font, const cha
 }
 
 
+
+// BoxoLight: the statistics and the warnings as a translucent rounded panel,
+// drawn with the fonts of the system (the bitmap font this used to be drawn
+// with has no Cyrillic letters).
+//
+// The statistics are lines of "what: how much"; they are set in two columns.
+// A warning is a heading and, below it, what to do about it.
+SDL_Surface* OverlayManager::renderPanel(OverlayType type, const char* utf8)
+{
+    const QStringList lines = QString::fromUtf8(utf8).split('\n', Qt::SkipEmptyParts);
+    if (lines.isEmpty()) {
+        return nullptr;
+    }
+
+    bool warning = type == OverlayStatusUpdate;
+    qreal scale = qMax<qreal>(1.0, qGuiApp != nullptr ? qGuiApp->devicePixelRatio() : 1.0);
+    auto px = [scale](qreal value) { return (int)qRound(value * scale); };
+
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(px(warning ? 15 : 13));
+    QFont bold = font;
+    bold.setBold(true);
+    QFontMetrics metrics(font), boldMetrics(bold);
+
+    int margin = px(14), padX = px(16), padY = px(12), gap = px(18), dot = warning ? px(10) + px(10) : 0;
+    int lineHeight = metrics.height() + px(warning ? 4 : 5);
+
+    // What to draw where
+    struct Row { QString left, right; };
+    QList<Row> rows;
+    int leftWidth = 0, rightWidth = 0;
+    for (const QString& line : lines) {
+        Row row;
+        int colon = warning ? -1 : line.indexOf(": ");
+        if (colon > 0) {
+            row.left = line.left(colon);
+            row.right = line.mid(colon + 2);
+        }
+        else {
+            row.left = line;
+        }
+        bool heading = warning && rows.isEmpty();
+        leftWidth = qMax(leftWidth, (heading ? boldMetrics : metrics).horizontalAdvance(row.left));
+        rightWidth = qMax(rightWidth, boldMetrics.horizontalAdvance(row.right));
+        rows.append(row);
+    }
+
+    int panelWidth = padX * 2 + dot + leftWidth + (rightWidth > 0 ? gap + rightWidth : 0);
+    int panelHeight = padY * 2 + lineHeight * rows.size() - px(4);
+
+    QImage image(panelWidth + margin * 2, panelHeight + margin * 2, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+
+        QRectF panel(margin + 0.5, margin + 0.5, panelWidth - 1, panelHeight - 1);
+        QPainterPath path;
+        path.addRoundedRect(panel, px(14), px(14));
+        painter.fillPath(path, warning ? QColor(44, 14, 20, 205) : QColor(11, 18, 28, 190));
+        painter.setPen(QPen(warning ? QColor(255, 110, 110, 150) : QColor(79, 163, 227, 90), 1));
+        painter.drawPath(path);
+
+        int x = margin + padX, y = margin + padY;
+        if (warning) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(255, 96, 96));
+            painter.drawEllipse(QRectF(x, y + (metrics.height() - px(10)) / 2.0, px(10), px(10)));
+            x += dot;
+        }
+
+        for (int i = 0; i < rows.size(); i++) {
+            int baseline = y + i * lineHeight + metrics.ascent();
+            if (warning) {
+                painter.setFont(i == 0 ? bold : font);
+                painter.setPen(i == 0 ? QColor(255, 150, 150) : QColor(255, 205, 205, 215));
+                painter.drawText(x, baseline, rows[i].left);
+                continue;
+            }
+            painter.setFont(font);
+            painter.setPen(QColor(190, 208, 226, 215));
+            painter.drawText(x, baseline, rows[i].left);
+            if (!rows[i].right.isEmpty()) {
+                painter.setFont(bold);
+                painter.setPen(QColor(234, 244, 252));
+                painter.drawText(x + leftWidth + gap, baseline, rows[i].right);
+            }
+        }
+    }
+
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, image.width(), image.height(), 32, SDL_PIXELFORMAT_ARGB8888);
+    if (surface == nullptr) {
+        return nullptr;
+    }
+    for (int row = 0; row < image.height(); row++) {
+        memcpy((Uint8*)surface->pixels + row * surface->pitch, image.constScanLine(row), (size_t)image.width() * 4);
+    }
+    return surface;
+}
