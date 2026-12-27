@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
@@ -36,6 +37,10 @@ public:
     // After granted(): the number of the engine's pairing, typed in there for us
     void sendPin(QString pin);
 
+    // After granted(): the version of this conversation the host speaks.
+    // 0 for the hosts that do not say (before 3).
+    int hostVersion() const { return m_HostVersion; }
+
 signals:
     // No BoxoLight there (or one that doesn't manage its engine): the old way
     void legacy();
@@ -66,7 +71,9 @@ private:
     bool m_Answered = false;    // the host spoke our language
     bool m_Finished = false;
     bool m_Granted = false;
+    int m_HostVersion = 0;
     qint64 m_Step = 0;
+    QElapsedTimer m_Started;
 
     QString m_Kind;
     QString m_Text;

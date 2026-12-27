@@ -252,6 +252,11 @@ public:
     // BoxoLight: saves the host list right now (another process is about to read it)
     void flushHosts();
 
+    // BoxoLight: the identity ("spki-..." or "ca-...") of whoever answers at
+    // the address, proven by its certificate. Empty if it could not be
+    // established. Blocks, so not for the GUI thread.
+    static QString verifiedServerIdAt(const NvAddress& address, uint16_t httpsPort, uint32_t timeoutMs);
+
 signals:
     void computerStateChanged(QSharedPointer<NvComputer> computer);
 

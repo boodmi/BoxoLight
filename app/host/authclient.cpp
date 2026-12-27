@@ -22,6 +22,8 @@ void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray ke
 {
     QSslCertificate certificate(certPem);
     m_OwnFingerprint = HostSecurity::fingerprint(certificate).toLatin1();
+    m_Started.start();
+    qInfo() << "AuthClient: asking" << host << "port" << port << "- paired:" << knowsHost;
 
     m_Socket = new QSslSocket(this);
     QSslConfiguration config = QSslConfiguration::defaultConfiguration();
@@ -37,6 +39,7 @@ void AuthClient::start(QString host, int port, QByteArray certPem, QByteArray ke
         m_Socket->ignoreSslErrors();
     });
     connect(m_Socket, &QSslSocket::encrypted, this, [this, knowsHost]() {
+        qInfo() << "AuthClient: encrypted after" << m_Started.elapsed() << "ms";
         QJsonObject hello;
         hello["t"] = "auth";
         hello["v"] = 2;
@@ -122,6 +125,7 @@ void AuthClient::send(const QJsonObject& message)
 void AuthClient::onFrame(const QJsonObject& message)
 {
     QString type = message["t"].toString();
+    qInfo() << "AuthClient: the host says" << type << "after" << m_Started.elapsed() << "ms";
 
     if (type == "legacy") {
         fallBack();
@@ -145,12 +149,23 @@ void AuthClient::onFrame(const QJsonObject& message)
         m_Answered = true;
         m_Granted = true;
         m_Pake.reset();
+        // Hosts say which version of this conversation they speak since 3
+        m_HostVersion = message["v"].toInt();
         // A host older than this scheme always wants the pairing
-        emit granted(message["pair"].toBool(true));
+        bool needsPairing = message["pair"].toBool(true);
+        qInfo() << "AuthClient: let in, pairing needed:" << needsPairing << "host version:" << m_HostVersion;
+        emit granted(needsPairing);
+    }
+    else if (type == "paired") {
+        // How the pairing went is told by the pairing itself. This is for
+        // the log only: a host before version 3 may say "no" while its
+        // engine is still at it.
+        qInfo() << "AuthClient: the host reports the pairing as" << (message["ok"].toBool() ? "done" : "not done");
     }
     else if (type == "denied") {
         m_Answered = true;
         m_Finished = true;
+        qInfo() << "AuthClient: turned away:" << message["reason"].toString();
         emit denied(message["reason"].toString());
     }
     else if (type == "pake" && m_Pake) {
@@ -259,4 +274,5 @@ void AuthClient::sendPin(QString pin)
     message["t"] = "pin";
     message["pin"] = pin;
     send(message);
+    qInfo() << "AuthClient: the number for the pairing is sent," << m_Started.elapsed() << "ms";
 }

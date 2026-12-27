@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvcomputer.h"
+#include "nvaddress.h"
 
 #include <QObject>
 #include <QPointer>
@@ -8,6 +9,8 @@
 #include <QVariantList>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QStringList>
+#include <QVector>
 
 class ComputerManager;
 class ComputerSeeker;
@@ -52,6 +55,14 @@ public:
     bool authWait() const { return m_AuthWait; }
     QString authError() const { return m_AuthError; }
     bool silentPairing() const { return m_SilentPairing; }
+    // Cancel still stops what is going on. It does not once the window of
+    // the connection has begun to open the desktop, nor when that window
+    // cannot hear us at all: then there is nothing to offer.
+    Q_PROPERTY(bool cancellable READ cancellable NOTIFY stateChanged)
+    bool cancellable() const
+    {
+        return !(m_State == Starting && m_HandedOver && (m_HandoverCommitted || m_HandoverId.isEmpty()));
+    }
     Q_INVOKABLE void submitAuth(QString kind, QString text);
 
     // Hosts we have connected to, most recent first. Each entry is a map with
@@ -69,8 +80,12 @@ public:
 
     Q_INVOKABLE void connectTo(ComputerManager* manager, QString address);
     Q_INVOKABLE void cancel();
-    // Main window: the window of the connection we started has appeared
-    Q_INVOKABLE void sessionAppeared();
+    // Main window: a window of a connection tells how it is doing - "alive",
+    // "launching", "started", "shown", "failed" (with the text of the error)
+    // or "handback" (the host does not let it in: ask it once more). The
+    // answer goes back to that window: "ok", "stop" (Cancel was pressed
+    // here) or "unknown" (not ours: it has to speak for itself).
+    Q_INVOKABLE QString sessionNotice(QString id, QString what, QString text);
 
     State state() const { return m_State; }
     QString pin() const { return m_Pin; }
@@ -83,6 +98,9 @@ signals:
     void stateChanged();
     void hostsChanged();
     void sessionCreated(QString appName, Session* session, bool isResume);
+    // Main window: an error or a question has come that the user did not
+    // see happen (the window may be in the tray or on another page)
+    void attentionNeeded();
 
 private slots:
     void onComputerFound(QSharedPointer<NvComputer> computer);
@@ -90,6 +108,7 @@ private slots:
     void onComputerAddCompleted(QVariant success, QVariant detectedPortBlocking);
     void onPairingCompleted(QSharedPointer<NvComputer> computer, QString error);
     void onTimeout();
+    void onPairingWatchdog();
 
 private:
     void setState(State state);
@@ -97,8 +116,18 @@ private:
     void saveHosts();
     void rememberHost(QString address, QString name);
     void fail(QString text);
+    void beginConnecting(QString address);
     void startSeeking();
     void probeKnownHost();
+    QVector<QSharedPointer<NvComputer>> knownHostsAt(const NvAddress& target) const;
+    void forgetAndSeekAgain(NvAddress target, QString reason);
+    bool handBack();
+    bool retryPairing();
+    void failSilentPairing();
+    void detachHandover();
+    void tellToStop(QString id);
+    void endHandover();
+    void showSessionError(QString text);
     void stopSeeking();
     void stopAppPolling();
     void beginPairing();
@@ -134,4 +163,39 @@ private:
     QSharedPointer<NvComputer> m_PendingPairComputer;
     QString m_PendingPairPin;
     QElapsedTimer m_PairingTimer;
+
+    // The quiet retries of a pairing the host does by itself
+    QTimer m_PairingWatchdog;
+    QTimer m_RetryTimer;
+    int m_PairRetries = 0;
+    QElapsedTimer m_FirstGrant;
+    int m_HostVersion = 0;
+    // What really went wrong with the pairing, for the journal
+    QString m_PairDetail;
+
+    // For the log: since connectTo
+    QElapsedTimer m_ConnectTimer;
+
+    // Main window: the window of the connection we wait for, by the name it
+    // signs its notices with (empty: it cannot reach us, see BoxoShell)
+    QString m_HandoverId;
+    QElapsedTimer m_HandoverSeen;
+    // It has gone too far to be stopped
+    bool m_HandoverCommitted = false;
+    // A window we stopped waiting for though it had not said how it ended:
+    // it went silent, or Cancel came too late to stop it
+    QString m_DetachedId;
+    QString m_DetachedAddress;
+    bool m_DetachedCommitted = false;
+    QElapsedTimer m_DetachedSeen;
+    // Failed only because that window went silent
+    bool m_HandoverLost = false;
+    // Windows cancelled in time: told to stop when they call
+    QStringList m_StoppedIds;
+    // How many times the window of the connection has given it back
+    int m_Bounces = 0;
+    // Main window: the connection has been in a window of its own since the
+    // user asked for it. The user watches that, or nothing at all: what
+    // ends up here after it has to call for attention (see setState).
+    bool m_Unwatched = false;
 };

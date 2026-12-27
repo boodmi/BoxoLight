@@ -74,8 +74,9 @@ ApplicationWindow {
         // Show the window according to the user's preferences
         if (sessionMode) {
             // The window of a connection stays out of sight: the main window
-            // shows the progress, and then the desktop comes. It appears only
-            // if there is something to say (see ConnectView).
+            // shows the progress - and the error, if it comes to that - and
+            // then the desktop comes. It appears only if there is nobody to
+            // speak for it (see ConnectView).
             if (uiShotRequested) {
                 window.show()
             }
@@ -589,17 +590,22 @@ ApplicationWindow {
         }
     }
 
+    // BoxoLight: out of the tray, or from behind the other windows
+    function bringForward() {
+        shell.windowShown()
+        if (window.visibility === Window.Minimized) {
+            window.showNormal()
+        }
+        window.show()
+        window.raise()
+        window.requestActivate()
+    }
+
     Connections {
         target: shell
 
         function onShowRequested(address) {
-            shell.windowShown()
-            if (window.visibility === Window.Minimized) {
-                window.showNormal()
-            }
-            window.show()
-            window.raise()
-            window.requestActivate()
+            window.bringForward()
             // Most likely somebody asks to connect to this computer
             hostManager.refresh()
             if (address.length > 0 && stackView.currentItem && stackView.currentItem.startConnection) {

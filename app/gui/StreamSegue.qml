@@ -13,6 +13,9 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    // BoxoLight: the picture has been on the screen. What goes wrong before
+    // that is told by the main window, which still shows the progress.
+    property bool pictureRan : false
 
     function stageStarting(stage)
     {
@@ -32,6 +35,8 @@ Item {
 
     function connectionStarted()
     {
+        pictureRan = true
+
         // Hide the UI contents so the user doesn't
         // see them briefly when we pop off the StackView
         stageSpinner.visible = false
@@ -71,6 +76,17 @@ Item {
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // BoxoLight: the window of a connection that never got to the picture
+        // and was never seen. The main window shows what went wrong (the
+        // usual words if nothing was said), and this window just goes away.
+        // If nobody is there to take it, it is told here, as before.
+        if (window.sessionMode && !pictureRan && !window.visible && !quitAfter &&
+                shell.notifyMain("failed", streamSegueErrorDialog.text)) {
+            streamSegueErrorDialog.text = ""
+            window.sessionOver()
+            return
+        }
 
         // Pop the StreamSegue off the stack if this is a GUI-based app launch
         if (!quitAfter) {

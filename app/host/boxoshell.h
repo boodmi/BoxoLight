@@ -4,6 +4,7 @@
 #include <QLocalServer>
 
 class BoxoTray;
+class QThread;
 
 // BoxoLight: what the main window needs from the desktop around it. One
 // running window per user, what closing the window does, and the tray icon
@@ -14,6 +15,7 @@ class BoxoShell : public QObject
 
 public:
     explicit BoxoShell(QObject* parent = nullptr);
+    ~BoxoShell();
 
     // "ask" until the user has chosen, then "tray" or "quit"
     Q_PROPERTY(QString closeAction READ closeAction WRITE setCloseAction NOTIFY closeActionChanged)
@@ -34,12 +36,30 @@ public:
     // usable meanwhile. delayMs lets a session that is being replaced end first.
     Q_INVOKABLE static bool startSession(QString address, int delayMs = 0);
 
+    // Main window: the name startSession gave to the window it has just
+    // started, which that window signs its notices with. Empty when this
+    // window cannot hear from it - then it is on its own, as it used to be.
+    static QString startedSessionId();
+    // Window of a connection: the name it was given. Empty if it was started
+    // by hand or by a main window that does not listen to it.
+    static QString sessionId();
+
     // Brings the main window forward (starts it if needed)
     Q_INVOKABLE static void showMainWindow();
 
-    // A window of a connection tells the main window how it is doing
-    // ("started", "shown"): the main window waits for that
-    Q_INVOKABLE static void notifyMain(QString what);
+    // A window of a connection tells the main window how it is doing:
+    // "alive" (every few seconds, by itself), "launching", "started", "shown",
+    // "failed" with the text of the error, "handback". True if the main
+    // window has heard it and knows this window - then what was told is the
+    // main window's business now. False: nobody there, so this window has to
+    // speak for itself.
+    Q_INVOKABLE static bool notifyMain(QString what, QString text = QString());
+    // Window of a connection: the main window has answered that it does not
+    // wait for this connection any more (Cancel was pressed there)
+    Q_INVOKABLE static bool stopAsked();
+    // Main window, while sessionNotice is being handled: what to answer to
+    // that window - "ok", "stop" or "unknown"
+    Q_INVOKABLE void answerNotice(QString answer);
 
     // The window is gone from the screen but the program stays: show the icon
     Q_INVOKABLE void hideToTray();
@@ -55,7 +75,10 @@ signals:
     void quittingChanged();
     void showRequested(QString address);
     void quitRequested();
-    void sessionNotice(QString what);
+    // Main window: id is empty for a window of a version before 1.7.2
+    void sessionNotice(QString id, QString what, QString text);
+    // Window of a connection: see stopAsked()
+    void stopRequested();
 
 protected:
     bool eventFilter(QObject* object, QEvent* event) override;
@@ -67,4 +90,6 @@ private:
 
     QLocalServer m_Server;
     BoxoTray* m_Tray;
+    QString m_NoticeAnswer;
+    QThread* m_Beat = nullptr;
 };

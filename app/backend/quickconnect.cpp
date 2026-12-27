@@ -22,6 +22,8 @@
 #include <QJsonObject>
 #include <QSettings>
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QPair>
 #include <QPointer>
 #include <QThreadPool>
 #include <QUrl>
@@ -38,7 +40,46 @@
 
 #define COMPUTER_SEEK_TIMEOUT 15000
 #define APP_SEEK_TIMEOUT 15000
+// A window of a connection that cannot send us notices is waited for blindly
 #define HANDOVER_TIMEOUT 20000
+// One that can gives its first sign of life within this time (the program
+// has to start), and then one at least this often (it sends them every 3 s)
+#define HANDOVER_START_TIMEOUT 20000
+#define HANDOVER_SILENCE_TIMEOUT 10000
+
+// The pairing the host does by itself is stuck if it gives no result for this long
+#define PAIRING_WATCHDOG_TIMEOUT 25000
+// A failed one is tried again quietly, but only while the host still lets us
+// in without asking its user once more (it does so for a minute)
+#define PAIRING_RETRY_WINDOW 45000
+#define PAIRING_RETRY_DELAY 1500
+#define MAX_PAIRING_RETRIES 2
+
+// Asking a known address for the certificate of whoever answers there
+#define PROBE_IDENTITY_TIMEOUT 5000
+
+// The identities of hosts are long; the beginning tells them apart in the log
+static QString shortId(const QString& id)
+{
+    int prefix = (id.startsWith("spki-") || id.startsWith("ca-")) ? id.indexOf('-') + 1 : 0;
+    return id.left(prefix + 8);
+}
+
+static bool targetOf(const QString& address, NvAddress& target)
+{
+    QUrl url = QUrl::fromUserInput("moonlight://" + address);
+    if (!url.isValid() || url.host().isEmpty()) {
+        return false;
+    }
+    target = NvAddress(url.host(), url.port(DEFAULT_HTTP_PORT));
+    return true;
+}
+
+static bool lastWord(const QString& what)
+{
+    // After these a window of a connection has nothing more to tell
+    return what == "started" || what == "shown" || what == "failed" || what == "handback";
+}
 
 QuickConnect::QuickConnect(QObject* parent)
     : QObject(parent),
@@ -48,7 +89,40 @@ QuickConnect::QuickConnect(QObject* parent)
 {
     m_Timeout.setSingleShot(true);
     connect(&m_Timeout, &QTimer::timeout, this, &QuickConnect::onTimeout);
+    m_PairingWatchdog.setSingleShot(true);
+    connect(&m_PairingWatchdog, &QTimer::timeout, this, &QuickConnect::onPairingWatchdog);
+    m_RetryTimer.setSingleShot(true);
+    connect(&m_RetryTimer, &QTimer::timeout, this, [this]() {
+        // The quiet retry of a pairing: the host is asked from the start
+        if (m_State == Connecting && m_Computer && m_Seeker == nullptr) {
+            beginPairing();
+        }
+    });
     loadHosts();
+
+    // For the tests: the clicks of a person come from a file ("cancel",
+    // "connect 192.168.1.10")
+    QString script = qEnvironmentVariable("BOXOLIGHT_QC_SCRIPT");
+    if (!script.isEmpty() && !BoxoShell::sessionMode()) {
+        QTimer* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this, script]() {
+            QFile file(script);
+            if (!file.open(QIODevice::ReadOnly)) {
+                return;
+            }
+            QStringList words = QString::fromUtf8(file.readAll()).simplified().split(' ');
+            file.close();
+            file.remove();
+            qInfo() << "QuickConnect: scripted" << words;
+            if (words.value(0) == "cancel") {
+                cancel();
+            }
+            else if (words.value(0) == "connect" && words.size() == 2 && m_Manager != nullptr) {
+                connectTo(m_Manager, words[1]);
+            }
+        });
+        timer->start(200);
+    }
 }
 
 void QuickConnect::loadHosts()
@@ -209,15 +283,40 @@ QString QuickConnect::lastAddress() const
 
 void QuickConnect::setState(State state)
 {
+    bool changed = m_State != state;
     m_State = state;
-    qInfo() << "QuickConnect:" << state << m_HostName << m_ErrorText << (state == Pairing ? m_Pin : QString()) << m_AuthKinds << m_AuthWait << m_AuthError << m_SilentPairing;
+    // The number of a pairing is a secret: the log says only whether there is one
+    qInfo() << "QuickConnect:" << state << m_HostName << m_ErrorText
+            << QString(state == Pairing && !m_Pin.isEmpty() ? "number set" : "")
+            << m_AuthKinds << m_AuthWait << m_AuthError << m_SilentPairing;
     emit stateChanged();
+
+    if (changed && m_Unwatched &&
+            (state == Failed || state == Authorizing || (state == Pairing && !m_SilentPairing))) {
+        // An error to read or a question to answer, after the connection
+        // had gone to a window of its own: this window may be in the tray
+        // or on another page by now, and that other window is gone or
+        // stays out of sight.
+        emit attentionNeeded();
+    }
 }
 
 void QuickConnect::stopSeeking()
 {
     if (m_Seeker != nullptr) {
         m_Seeker->disconnect(this);
+        // It lives until the event loop comes round. What is already on its
+        // way to it (the host has answered, its time is up) must not make it
+        // stop the polling once more: whoever drops it has done that, and a
+        // second stop would leave the count of the polling below zero - no
+        // host would ever be found again.
+        if (m_Manager) {
+            m_Manager->disconnect(m_Seeker);
+        }
+        const auto timers = m_Seeker->findChildren<QTimer*>();
+        for (QTimer* timer : timers) {
+            timer->stop();
+        }
         m_Seeker->deleteLater();
         m_Seeker = nullptr;
     }
@@ -235,13 +334,18 @@ void QuickConnect::stopAppPolling()
 
 void QuickConnect::fail(QString text)
 {
-    bool wasSeeking = m_State == Connecting;
+    // The polling is ours to stop only while the seeker is still looking:
+    // once it has found the host (or given up) it has stopped it itself,
+    // though the state stays Connecting while the host is asked to let us in.
+    bool seekerActive = m_Seeker != nullptr;
 
     m_Timeout.stop();
+    m_PairingWatchdog.stop();
+    m_RetryTimer.stop();
     stopSeeking();
     stopAppPolling();
 
-    if (wasSeeking && m_Manager) {
+    if (seekerActive && m_Manager) {
         // The seeker started polling and will not stop it on its own now
         m_Manager->stopPollingAsync();
     }
@@ -252,11 +356,20 @@ void QuickConnect::fail(QString text)
         entry["address"] = m_Address;
         entry["result"] = "failed";
         entry["text"] = text.section('\n', 0, 0);
+        QString detail = m_PairDetail.section('\n', 0, 0).left(300);
+        if (!detail.isEmpty() && detail != entry["text"].toString()) {
+            // What the pairing itself ended with: the text above is the same
+            // for all the ways it can fail
+            entry["detail"] = detail;
+        }
         HostJournal::add(HostJournal::outgoingPath(), entry);
     }
 
+    m_PairDetail.clear();
     m_Computer.reset();
     m_HandedOver = false;
+    m_HandoverId.clear();
+    m_HandoverLost = false;
     m_Attempt++;
     dropAuth();
     m_ErrorText = text;
@@ -269,18 +382,45 @@ void QuickConnect::cancel()
         return;
     }
 
-    bool wasSeeking = m_State == Connecting;
+    // See fail()
+    bool seekerActive = m_Seeker != nullptr;
+
+    if (m_State == Starting && m_HandedOver && !m_HandoverId.isEmpty()) {
+        if (m_HandoverCommitted) {
+            // Too late to stop that window: the desktop is opening. It is
+            // remembered in case it has an error to tell after all.
+            qInfo() << "QuickConnect: cancelled, but session" << m_HandoverId << "cannot be stopped any more";
+            detachHandover();
+        }
+        else {
+            // It asks every few seconds whether it is still waited for
+            qInfo() << "QuickConnect: cancelled, session" << m_HandoverId << "will be told to stop";
+            tellToStop(m_HandoverId);
+        }
+    }
+
+    if (m_State == Pairing && m_SilentPairing) {
+        // Nobody is going to type that number in by hand: the next attempt
+        // starts a pairing of its own instead of waiting for this one
+        m_PendingPairComputer.reset();
+        m_PendingPairPin.clear();
+    }
 
     m_Timeout.stop();
+    m_PairingWatchdog.stop();
+    m_RetryTimer.stop();
     stopSeeking();
     stopAppPolling();
 
-    if (wasSeeking && m_Manager) {
+    if (seekerActive && m_Manager) {
         m_Manager->stopPollingAsync();
     }
 
+    m_PairDetail.clear();
     m_Computer.reset();
     m_HandedOver = false;
+    m_HandoverId.clear();
+    m_HandoverLost = false;
     m_Attempt++;
     dropAuth();
     m_ErrorText.clear();
@@ -310,11 +450,171 @@ void QuickConnect::submitAuth(QString kind, QString text)
     }
 }
 
-void QuickConnect::sessionAppeared()
+// A window of a connection that must not go on: it is told so when it calls
+void QuickConnect::tellToStop(QString id)
 {
-    if (m_HandedOver) {
-        cancel();
+    m_StoppedIds.append(id);
+    while (m_StoppedIds.size() > 8) {
+        m_StoppedIds.removeFirst();
     }
+}
+
+// Stops waiting for the window of the connection, but remembers it: it has
+// not said how it ended
+void QuickConnect::detachHandover()
+{
+    m_DetachedId = m_HandoverId;
+    m_DetachedAddress = m_Address;
+    m_DetachedCommitted = m_HandoverCommitted;
+    m_DetachedSeen = m_HandoverSeen;
+    m_HandoverId.clear();
+    m_HandedOver = false;
+}
+
+// The window of the connection has taken over: this one is free again
+void QuickConnect::endHandover()
+{
+    m_Timeout.stop();
+    m_HandedOver = false;
+    m_HandoverId.clear();
+    m_HandoverLost = false;
+    m_Attempt++;
+    m_ErrorText.clear();
+    m_Pin.clear();
+    setState(Idle);
+}
+
+// The window of the connection could not open the desktop and has gone away
+// without showing itself: what it had to say is said here
+void QuickConnect::showSessionError(QString text)
+{
+    // Nobody saw it happen (see setState)
+    m_Unwatched = true;
+    m_Timeout.stop();
+    m_HandedOver = false;
+    m_HandoverId.clear();
+    m_HandoverLost = false;
+    m_Attempt++;
+
+    // No entry in the journal: that window has written one
+    text = text.trimmed();
+    while (text.contains("\n\n")) {
+        text.replace("\n\n", "\n");
+    }
+    m_ErrorText = text.isEmpty() ?
+                tr("The other computer allowed the connection, but it could not be opened. Try again.") : text;
+    setState(Failed);
+}
+
+QString QuickConnect::sessionNotice(QString id, QString what, QString text)
+{
+    if (id.isEmpty()) {
+        // A window that signs nothing: one of a version before 1.7.2, or one
+        // started by hand. All it can tell is that it has taken over, with
+        // the picture or with a window of its own. The window we wait for
+        // signs what it says when we have given it a name - then this is
+        // somebody else's, and nothing to us.
+        if (m_State == Starting && m_HandedOver && m_HandoverId.isEmpty()) {
+            endHandover();
+        }
+        return "ok";
+    }
+
+    if (m_StoppedIds.contains(id)) {
+        qInfo() << "QuickConnect: session" << id << "says" << what << "- it was cancelled here";
+        if (lastWord(what)) {
+            m_StoppedIds.removeAll(id);
+        }
+        return "stop";
+    }
+
+    if (id == m_DetachedId) {
+        qInfo() << "QuickConnect: session" << id << "(not waited for any more) says" << what;
+        m_DetachedSeen.start();
+
+        if (m_State == Failed && m_HandoverLost) {
+            // It is alive after all, the silence was a long pause. Wait for
+            // it again - and listen to what it says, below.
+            m_HandoverId = m_DetachedId;
+            m_HandoverCommitted = m_DetachedCommitted;
+            m_HandoverSeen.start();
+            m_DetachedId.clear();
+            m_HandoverLost = false;
+            m_HandedOver = true;
+            m_ErrorText.clear();
+            setState(Starting);
+        }
+        else if (what == "failed" && m_State == Idle) {
+            // Nothing else is going on here, so its error is shown here
+            m_DetachedId.clear();
+            showSessionError(text);
+            return "ok";
+        }
+        else {
+            if (!m_DetachedCommitted && !lastWord(what) && m_State == Starting && m_HandedOver &&
+                    m_DetachedAddress.compare(m_Address, Qt::CaseInsensitive) == 0) {
+                // It was given up as silent, the user asked again, and
+                // another window is opening this very desktop by now. Two of
+                // them would fight over the host: this one, which has not
+                // begun to open it, stops.
+                qInfo() << "QuickConnect: session" << id << "is told to stop -" << m_HandoverId
+                        << "is opening" << m_Address << "instead of it";
+                tellToStop(id);
+                m_DetachedId.clear();
+                return "stop";
+            }
+            if (what == "launching") {
+                m_DetachedCommitted = true;
+            }
+            if (!lastWord(what)) {
+                return "ok";
+            }
+            m_DetachedId.clear();
+            // We are busy with something else: its errors are its own to show
+            return (what == "failed" || what == "handback") ? "unknown" : "ok";
+        }
+    }
+
+    if (m_State != Starting || !m_HandedOver || id != m_HandoverId) {
+        qInfo() << "QuickConnect: session" << id << "says" << what << "- not one we wait for";
+        return "unknown";
+    }
+
+    qInfo() << "QuickConnect: session" << id << "says" << what << "-" << m_HandoverSeen.elapsed() << "ms after the previous notice";
+    m_HandoverSeen.start();
+
+    if (what == "started" || what == "shown") {
+        // The desktop is there - or that window has come out to speak for itself
+        endHandover();
+    }
+    else if (what == "failed") {
+        showSessionError(text);
+    }
+    else if (what == "handback") {
+        // The host did not let that window in: what we arranged with the
+        // host has not held. That window has gone; ask the host once more
+        // (it lets in without questions for a minute) and open a new one.
+        m_Timeout.stop();
+        m_HandedOver = false;
+        m_HandoverId.clear();
+        if (m_Bounces >= 1 || m_Manager.isNull()) {
+            fail(tr("The other computer allowed the connection, but it could not be opened. Try again."));
+        }
+        else {
+            m_Bounces++;
+            beginConnecting(m_Address);
+        }
+    }
+    else {
+        // "alive", "launching", and whatever a later version may tell
+        if (what == "launching" && !m_HandoverCommitted) {
+            m_HandoverCommitted = true;
+            // Cancel has nothing to stop any more (see cancellable)
+            emit stateChanged();
+        }
+        m_Timeout.start(HANDOVER_SILENCE_TIMEOUT);
+    }
+    return "ok";
 }
 
 void QuickConnect::connectTo(ComputerManager* manager, QString address)
@@ -336,6 +636,18 @@ void QuickConnect::connectTo(ComputerManager* manager, QString address)
 
     QSettings().setValue(SER_LASTADDRESS, address);
 
+    // The user asks. The window of the connection may give it back once.
+    m_Bounces = 0;
+    m_Unwatched = false;
+    beginConnecting(address);
+}
+
+void QuickConnect::beginConnecting(QString address)
+{
+    m_Timeout.stop();
+    m_PairingWatchdog.stop();
+    m_RetryTimer.stop();
+
     m_Address = address;
     m_HostName = address;
     m_HostAddress = address;
@@ -343,8 +655,34 @@ void QuickConnect::connectTo(ComputerManager* manager, QString address)
     m_Pin.clear();
     m_Computer.reset();
     m_HandedOver = false;
+    m_HandoverId.clear();
+    m_HandoverLost = false;
+    m_PairRetries = 0;
+    m_FirstGrant.invalidate();
+    m_HostVersion = 0;
+    m_PairDetail.clear();
+    m_ConnectTimer.start();
     m_Attempt++;
     dropAuth();
+
+    QString knownId = "nobody";
+    bool hasCertificate = false;
+    NvAddress target;
+    if (targetOf(address, target)) {
+        const auto hosts = knownHostsAt(target);
+        for (const QSharedPointer<NvComputer>& computer : hosts) {
+            QReadLocker lock(&computer->lock);
+            knownId = shortId(computer->serverId.isEmpty() ? computer->uuid : computer->serverId);
+            hasCertificate = hasCertificate || !computer->serverCert.isNull();
+        }
+    }
+    qInfo().noquote() << "QuickConnect: connecting to" << address
+                      << "- known as" << knownId
+                      << "- certificate:" << (hasCertificate ? "yes" : "no")
+                      << "- role:" << (BoxoShell::sessionMode() ? "session" : "main")
+                      << "- session id:" << (BoxoShell::sessionId().isEmpty() ? QString("none") : BoxoShell::sessionId())
+                      << "- bounce:" << m_Bounces;
+
     setState(Connecting);
 
     startSeeking();
@@ -360,95 +698,150 @@ void QuickConnect::startSeeking()
     m_Seeker->start(COMPUTER_SEEK_TIMEOUT);
 }
 
-// An address we have connected to before may belong to a different host now:
-// Sunshine was reinstalled there, or BoxoLight started its own Sunshine in
-// place of the one that ran as a service. The host we remember never answers
-// then, because whoever answers has another identity. Ask the address who it
-// is, and if it's somebody new, forget the old host and start from scratch.
-void QuickConnect::probeKnownHost()
+QVector<QSharedPointer<NvComputer>> QuickConnect::knownHostsAt(const NvAddress& target) const
 {
-    QUrl url = QUrl::fromUserInput("moonlight://" + m_Address);
-    if (!url.isValid() || url.host().isEmpty()) {
-        return;
+    QVector<QSharedPointer<NvComputer>> found;
+    if (m_Manager.isNull()) {
+        return found;
     }
-    NvAddress target(url.host(), url.port(DEFAULT_HTTP_PORT));
 
-    QString knownUuid;
     const auto computers = m_Manager->getComputers();
     for (const QSharedPointer<NvComputer>& computer : computers) {
         const auto addresses = computer->uniqueAddresses();
         for (const NvAddress& known : addresses) {
             if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0 &&
                     known.port() == target.port()) {
-                QReadLocker lock(&computer->lock);
-                knownUuid = computer->uuid;
+                found.append(computer);
+                break;
             }
         }
     }
-    if (knownUuid.isEmpty()) {
+    return found;
+}
+
+// An address we have connected to before may belong to a different host now:
+// Sunshine was reinstalled there, or BoxoLight started its own Sunshine in
+// place of the one that ran as a service. The host we remember never answers
+// then, because whoever answers has another identity. Ask the address who it
+// is, and if it's somebody new, forget the old host and start from scratch.
+//
+// Forgetting a host throws away its certificate, and the host has to pair
+// with us anew. So it is done only when it is proven that somebody else
+// answers there - never because the host we remember is slow to show up.
+void QuickConnect::probeKnownHost()
+{
+    if (BoxoShell::sessionMode()) {
+        // The main window has looked a moment ago, before it started this one
         return;
     }
 
-    // Hosts are told apart by the key of their certificate now ("spki-...").
-    // Whoever answers a plain question can't be compared with that, only
-    // with the identifiers of old.
-    bool comparable = !knownUuid.startsWith("spki-", Qt::CaseInsensitive);
+    NvAddress target;
+    if (!targetOf(m_Address, target)) {
+        return;
+    }
+
+    // Everybody we remember at this address: the identifier of old (what a
+    // host calls itself) and the identity proven by its certificate. Hosts
+    // added by the versions of today have the latter in both places.
+    QVector<QPair<QString, QString>> known;
+    bool needsProof = false;
+    const auto hosts = knownHostsAt(target);
+    for (const QSharedPointer<NvComputer>& computer : hosts) {
+        QReadLocker lock(&computer->lock);
+        known.append(qMakePair(computer->uuid, computer->serverId));
+        needsProof = needsProof || !computer->serverId.isEmpty();
+    }
+    if (known.isEmpty()) {
+        return;
+    }
 
     QPointer<QuickConnect> self(this);
     QString address = m_Address;
     quint64 attempt = m_Attempt;
-    QThreadPool::globalInstance()->start([self, address, target, knownUuid, comparable, attempt]() {
+    QThreadPool::globalInstance()->start([self, address, target, known, needsProof, attempt]() {
+        QElapsedTimer timer;
+        timer.start();
+
         QString answeredUuid;
+        QString provenId;
         try {
             NvHTTP http(target, 0, QSslCertificate(), false);
             answeredUuid = NvHTTP::getXmlString(http.getServerInfo(NvHTTP::NVLL_NONE), "uniqueid");
+            if (needsProof && !answeredUuid.isEmpty()) {
+                // The plain answer has told the port to ask for the certificate at
+                provenId = ComputerManager::verifiedServerIdAt(target, http.httpsPort(), PROBE_IDENTITY_TIMEOUT);
+            }
         } catch (...) {
             // Nobody there. The regular flow reports that.
         }
+        qint64 took = timer.elapsed();
 
-        QMetaObject::invokeMethod(qApp, [self, address, target, knownUuid, answeredUuid, comparable, attempt]() {
-            if (self.isNull() || self->m_State != Connecting || self->m_Attempt != attempt ||
-                    self->m_Manager.isNull() || answeredUuid.isEmpty()) {
+        QMetaObject::invokeMethod(qApp, [self, address, target, known, answeredUuid, provenId, attempt, took]() {
+            if (self.isNull()) {
                 return;
             }
 
-            auto startOver = [self, address, target, attempt]() {
-                if (self.isNull() || self->m_State != Connecting || self->m_Attempt != attempt ||
-                        self->m_Manager.isNull() || self->m_Seeker == nullptr) {
+            qInfo().noquote() << "QuickConnect: the probe of" << address << "took" << took << "ms -"
+                              << (answeredUuid.isEmpty() ? "no answer" : "somebody answers")
+                              << "- proven identity:" << (provenId.isEmpty() ? QString("none") : shortId(provenId));
+
+            if (self->m_State != Connecting || self->m_Attempt != attempt ||
+                    self->m_Manager.isNull() || self->m_Seeker == nullptr || answeredUuid.isEmpty()) {
+                return;
+            }
+
+            QString reason;
+            for (const QPair<QString, QString>& host : known) {
+                const QString& uuid = host.first;
+                const QString& serverId = host.second;
+                bool oldUuid = !uuid.startsWith("spki-", Qt::CaseInsensitive) &&
+                               !uuid.startsWith("ca-", Qt::CaseInsensitive);
+
+                if (!serverId.isEmpty() && !provenId.isEmpty()) {
+                    if (serverId == provenId) {
+                        // It is the host we remember
+                        return;
+                    }
+                    reason = "its certificate is of " + shortId(provenId) + ", we remember " + shortId(serverId);
+                }
+                else if (oldUuid) {
+                    // Whoever answers a plain question can be compared with
+                    // the identifiers of old only
+                    if (uuid.compare(answeredUuid, Qt::CaseInsensitive) == 0) {
+                        return;
+                    }
+                    reason = "it calls itself " + shortId(answeredUuid) + ", we remember " + shortId(uuid);
+                }
+                else {
+                    // Its certificate could not be seen, so nothing is
+                    // proven. The seeker goes on looking, and "does not
+                    // answer" is told if that is how it ends.
                     return;
                 }
-
-                qInfo() << "QuickConnect: another host answers at" << address << "- forgetting the old one";
-
-                self->stopSeeking();
-                // The seeker we have just dropped was polling
-                self->m_Manager->stopPollingAsync();
-                const auto computers = self->m_Manager->getComputers();
-                for (const QSharedPointer<NvComputer>& computer : computers) {
-                    const auto addresses = computer->uniqueAddresses();
-                    for (const NvAddress& known : addresses) {
-                        if (known.address().compare(target.address(), Qt::CaseInsensitive) == 0 &&
-                                known.port() == target.port()) {
-                            self->m_Manager->deleteHost(computer);
-                            break;
-                        }
-                    }
-                }
-                self->startSeeking();
-            };
-
-            if (comparable) {
-                if (answeredUuid.compare(knownUuid, Qt::CaseInsensitive) != 0) {
-                    startOver();
-                }
             }
-            else {
-                // Somebody answers at the address, so the host we remember
-                // should show up in a moment. If it doesn't, it isn't it.
-                QTimer::singleShot(7000, self.data(), startOver);
-            }
+
+            self->forgetAndSeekAgain(target, reason);
         }, Qt::QueuedConnection);
     });
+}
+
+void QuickConnect::forgetAndSeekAgain(NvAddress target, QString reason)
+{
+    if (m_State != Connecting || m_Manager.isNull() || m_Seeker == nullptr) {
+        return;
+    }
+
+    qInfo().noquote() << "QuickConnect: another host answers at" << m_Address
+                      << "- forgetting the old one:" << reason;
+
+    stopSeeking();
+    // The seeker we have just dropped was polling
+    m_Manager->stopPollingAsync();
+    const auto hosts = knownHostsAt(target);
+    for (const QSharedPointer<NvComputer>& computer : hosts) {
+        m_Manager->deleteHost(computer);
+    }
+    startSeeking();
 }
 
 void QuickConnect::onComputerAddCompleted(QVariant success, QVariant detectedPortBlocking)
@@ -467,29 +860,61 @@ void QuickConnect::onComputerAddCompleted(QVariant success, QVariant detectedPor
 
 void QuickConnect::onComputerFound(QSharedPointer<NvComputer> computer)
 {
+    // The seeker has already stopped its polling
+    stopSeeking();
+
     if (m_State != Connecting) {
         return;
     }
 
-    // The seeker has already stopped its polling
-    stopSeeking();
-
     m_Computer = computer;
 
     NvComputer::PairState pairState;
+    bool hasCertificate;
     {
         QReadLocker lock(&computer->lock);
         m_HostName = computer->name;
         m_HostAddress = computer->activeAddress.address();
         pairState = computer->pairState;
+        hasCertificate = !computer->serverCert.isNull();
     }
+
+    qInfo() << "QuickConnect: found" << m_HostName << "in" << m_ConnectTimer.elapsed() << "ms -"
+            << (pairState == NvComputer::PS_PAIRED ? "it lets us in" : "it does not let us in")
+            << "- certificate:" << (hasCertificate ? "yes" : "no");
 
     if (pairState == NvComputer::PS_PAIRED) {
         beginLaunch();
     }
+    else if (BoxoShell::sessionMode() && handBack()) {
+        // This window is on its way out
+    }
     else {
         beginPairing();
     }
+}
+
+// A window of a connection does not ask the host to let it in: the main
+// window has done that a moment ago. If the host does not let us in anyway,
+// what was arranged has not held, and it is for the main window to arrange it
+// again (and to show what comes of it). False: there is no main window to
+// give it back to, so this one goes on by itself, as it always did.
+bool QuickConnect::handBack()
+{
+    if (!BoxoShell::notifyMain("handback")) {
+        return false;
+    }
+
+    qInfo() << "QuickConnect: the host does not let this window in - given back to the main window";
+
+    m_Computer.reset();
+    m_Attempt++;
+    dropAuth();
+    m_ErrorText.clear();
+    m_Pin.clear();
+    // Idle makes this window go away (see ConnectView)
+    setState(Idle);
+    return true;
 }
 
 void QuickConnect::beginPairing()
@@ -517,6 +942,12 @@ void QuickConnect::beginPairing()
         // A plain Sunshine, or a BoxoLight before 1.2: the code is shown here
         if (m_State == Connecting && m_Computer) {
             dropAuth();
+            if (m_PairRetries > 0) {
+                // The host was there a moment ago and did the pairing by
+                // itself. A code nobody is going to type would not help.
+                failSilentPairing();
+                return;
+            }
             legacyPairing();
         }
     });
@@ -569,8 +1000,14 @@ void QuickConnect::beginPairing()
             m_SilentPairing = true;
             m_PendingPairComputer.reset();
             m_PendingPairPin.clear();
+            if (!m_FirstGrant.isValid()) {
+                m_FirstGrant.start();
+            }
+            m_HostVersion = m_Auth->hostVersion();
             startPairing();
             m_Auth->sendPin(m_Pin);
+            // Nobody is looking at this pairing, so it must not hang forever
+            m_PairingWatchdog.start(PAIRING_WATCHDOG_TIMEOUT);
         }
     });
     connect(m_Auth, &AuthClient::denied, this, [this](QString reason) {
@@ -659,11 +1096,30 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
         return;
     }
 
+    m_PairingWatchdog.stop();
     m_Pin.clear();
     bool silent = m_SilentPairing;
+    qint64 took = m_PairingTimer.elapsed();
     dropAuth();
+
+    if (error.isEmpty()) {
+        qInfo() << "QuickConnect: paired in" << took << "ms";
+        m_PairDetail.clear();
+    }
+    else {
+        qWarning().noquote() << "QuickConnect: the pairing" << (silent ? "(done by the host itself)" : "(with a code typed there)")
+                             << "failed after" << took << "ms:" << error.section('\n', 0, 0);
+        // For the journal: what the user is told does not say which way it failed
+        m_PairDetail = error;
+    }
+
     if (silent && !error.isEmpty()) {
-        fail(tr("The other computer allowed the connection, but it could not be opened. Try again."));
+        // That pairing has ended and the host forgets what is left of it
+        // when it is asked again, so asking again is safe. One failure of
+        // this kind is usually a hiccup of the network.
+        if (!retryPairing()) {
+            failSilentPairing();
+        }
         return;
     }
 
@@ -682,6 +1138,59 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
     beginLaunch();
 }
 
+// Back to the start with the host: a new question, a new number. False if it
+// has been tried enough, or the host would ask its user once more by now.
+bool QuickConnect::retryPairing()
+{
+    if (m_PairRetries >= MAX_PAIRING_RETRIES || !m_Computer || !m_FirstGrant.isValid() ||
+            m_FirstGrant.elapsed() >= PAIRING_RETRY_WINDOW) {
+        return false;
+    }
+
+    m_PairRetries++;
+    qInfo() << "QuickConnect: asking the host again, retry" << m_PairRetries << "of" << MAX_PAIRING_RETRIES
+            << "-" << m_FirstGrant.elapsed() << "ms since it let us in";
+
+    m_PendingPairComputer.reset();
+    m_PendingPairPin.clear();
+    m_Pin.clear();
+    // Connecting, with nobody seeking: the host is found already. A moment
+    // for it to tidy up, then beginPairing() (see the constructor).
+    setState(Connecting);
+    m_RetryTimer.start(PAIRING_RETRY_DELAY);
+    return true;
+}
+
+void QuickConnect::failSilentPairing()
+{
+    fail(tr("The other computer allowed the connection, but it could not be opened. Try again."));
+}
+
+void QuickConnect::onPairingWatchdog()
+{
+    if (m_State != Pairing || !m_SilentPairing) {
+        return;
+    }
+
+    qWarning() << "QuickConnect: the pairing has given no result in" << m_PairingTimer.elapsed()
+               << "ms - host version" << m_HostVersion;
+    m_PairDetail = tr("The pairing gave no result in %1 seconds.").arg(PAIRING_WATCHDOG_TIMEOUT / 1000);
+
+    // That pairing cannot be stopped. Whatever it ends with, nobody waits
+    // for it any more.
+    m_PendingPairComputer.reset();
+    m_PendingPairPin.clear();
+    m_Pin.clear();
+
+    // A host before version 3 may still hold the request that got stuck, and
+    // would give it the number of a new one. Only newer hosts are asked again.
+    bool hostCopes = m_HostVersion >= 3;
+    dropAuth();
+    if (!hostCopes || !retryPairing()) {
+        failSilentPairing();
+    }
+}
+
 void QuickConnect::beginLaunch()
 {
     setState(Starting);
@@ -693,13 +1202,41 @@ void QuickConnect::beginLaunch()
         QString address = m_Address;
         m_Computer.reset();
         m_Manager->flushHosts();
+
+        if (!m_DetachedId.isEmpty() && m_DetachedAddress.compare(address, Qt::CaseInsensitive) == 0 &&
+                m_DetachedSeen.isValid() && m_DetachedSeen.elapsed() < HANDOVER_SILENCE_TIMEOUT) {
+            // The window of an earlier attempt is still opening this very
+            // desktop. Two of them would fight over the host, so that one is
+            // waited for again.
+            m_HandoverId = m_DetachedId;
+            m_HandoverCommitted = m_DetachedCommitted;
+            m_HandoverSeen = m_DetachedSeen;
+            m_DetachedId.clear();
+            qInfo() << "QuickConnect: session" << m_HandoverId << "is still opening" << address << "- waiting for it again";
+            m_HandedOver = true;
+            m_Unwatched = true;
+            m_Timeout.start(HANDOVER_SILENCE_TIMEOUT);
+            // Whether Cancel can stop that window (see cancellable)
+            emit stateChanged();
+            return;
+        }
+
         if (!BoxoShell::startSession(address)) {
             fail(tr("Could not open the connection window."));
             return;
         }
-        // Until that window tells it is there (sessionAppeared)
+
+        // Until that window tells how it went (sessionNotice)
+        m_HandoverId = BoxoShell::startedSessionId();
+        m_HandoverCommitted = false;
+        m_HandoverSeen.start();
         m_HandedOver = true;
-        m_Timeout.start(HANDOVER_TIMEOUT);
+        m_Unwatched = true;
+        qInfo() << "QuickConnect: handed over to session" << (m_HandoverId.isEmpty() ? QString("(without notices)") : m_HandoverId)
+                << "after" << m_ConnectTimer.elapsed() << "ms";
+        m_Timeout.start(m_HandoverId.isEmpty() ? HANDOVER_TIMEOUT : HANDOVER_START_TIMEOUT);
+        // Whether Cancel can stop that window (see cancellable)
+        emit stateChanged();
         return;
     }
 
@@ -770,6 +1307,17 @@ bool QuickConnect::tryLaunch()
         }
     }
 
+    if (BoxoShell::sessionMode()) {
+        // From here on this window cannot be stopped, and the main window
+        // has to know that. It may answer that Cancel has been pressed there.
+        BoxoShell::notifyMain("launching");
+        if (BoxoShell::stopAsked()) {
+            qInfo() << "QuickConnect: the connection was cancelled in the main window";
+            cancel();
+            return true;
+        }
+    }
+
     m_Timeout.stop();
     stopAppPolling();
 
@@ -820,8 +1368,18 @@ void QuickConnect::onTimeout()
                       tr("Check the address and make sure that This computer is turned on in BoxoLight on the other computer.");
         setState(Failed);
     }
+    else if (m_State == Starting && m_HandedOver && m_HandoverId.isEmpty()) {
+        // That window cannot reach us. By now it has the picture, or has
+        // come out with what it has to say.
+        endHandover();
+    }
     else if (m_State == Starting && m_HandedOver) {
-        cancel();
+        // Not a sign of life from that window: it has crashed or hangs. It
+        // is remembered, should it turn out to be alive after all.
+        qWarning() << "QuickConnect: session" << m_HandoverId << "has been silent for" << m_HandoverSeen.elapsed() << "ms";
+        detachHandover();
+        fail(tr("The connection window stopped responding. Try again."));
+        m_HandoverLost = true;
     }
     else if (m_State == Starting) {
         fail(tr("Could not get the list of applications from %1.").arg(m_HostName));

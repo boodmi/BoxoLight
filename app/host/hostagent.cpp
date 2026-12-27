@@ -5,6 +5,7 @@
 #include "hostsecurity.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
@@ -52,6 +53,9 @@ namespace
 
 QFile* s_LogFile;
 QMutex s_LogMutex;
+
+// Where a finished request to the engine keeps what it was answered
+const char k_Answer[] = "boxoAnswer";
 
 void logHandler(QtMsgType type, const QMessageLogContext&, const QString& message)
 {
@@ -327,13 +331,23 @@ private:
         }
     }
 
-    QNetworkReply* api(const QByteArray& verb, const QString& path, const QJsonObject& body = QJsonObject())
+    // A request to the engine. Each one is written down when it ends: what
+    // was asked, the HTTP status, the error and how long it took (never what
+    // was sent: that may be a pairing number). "routine" is for the polls
+    // that repeat all the time: those are written down only when they fail or
+    // are slow, and a failure that repeats only once.
+    //
+    // The answer is read here, once, and kept for answer(): a request that
+    // failed or ran out of time is closed, and reading it only prints
+    // "device not open".
+    QNetworkReply* api(const QByteArray& verb, const QString& path, const QJsonObject& body = QJsonObject(),
+                       int timeoutMs = 4000, bool routine = false)
     {
         QJsonObject credentials = HostConfig::managedCredentials();
         QNetworkRequest request(QUrl(QString("https://127.0.0.1:%1%2").arg(HostConfig::webPort()).arg(path)));
         request.setRawHeader("Authorization", "Basic " + (credentials["user"].toString() + ":" +
                                                           credentials["pass"].toString()).toUtf8().toBase64());
-        request.setTransferTimeout(4000);
+        request.setTransferTimeout(timeoutMs);
 
         QNetworkReply* reply;
         if (verb == "GET") {
@@ -345,8 +359,69 @@ private:
         }
         // It's this very machine and Sunshine's certificate is self-signed
         reply->ignoreSslErrors();
+
+        QElapsedTimer clock;
+        clock.start();
+        QString what = QString::fromLatin1(verb) + " " + path;
+        // Connected first, so everybody who waits for the request finds the
+        // answer already kept
+        connect(reply, &QNetworkReply::finished, this, [this, reply, what, clock, routine]() {
+            int status = httpStatus(reply);
+            bool failed = reply->error() != QNetworkReply::NoError;
+            QByteArray content = !failed && reply->isOpen() ? reply->readAll() : QByteArray();
+            reply->setProperty(k_Answer, QVariant(content));
+
+            qint64 ms = clock.elapsed();
+            if (routine) {
+                if (!failed && status == 200) {
+                    m_RoutineFailure.clear();
+                    if (ms < 1000) {
+                        return;
+                    }
+                }
+                else {
+                    QString failure = QString("%1 %2 %3").arg(what).arg(status).arg((int)reply->error());
+                    if (failure == m_RoutineFailure) {
+                        return;
+                    }
+                    m_RoutineFailure = failure;
+                }
+            }
+
+            QString line = QString("Engine: %1 -> HTTP %2, %3 ms").arg(what).arg(status).arg(ms);
+            QJsonValue result = QJsonDocument::fromJson(content).object().value("status");
+            if (result.isBool()) {
+                line += result.toBool() ? ", status true" : ", status false";
+            }
+            if (failed) {
+                line += QString(", error %1 (%2)").arg((int)reply->error()).arg(reply->errorString());
+                qWarning().noquote() << line;
+            }
+            else {
+                qInfo().noquote() << line;
+            }
+        });
         connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
         return reply;
+    }
+
+    static int httpStatus(QNetworkReply* reply)
+    {
+        return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    }
+
+    // What the engine answered; empty when the request failed. Only for a
+    // request that has finished.
+    static QJsonObject answer(QNetworkReply* reply)
+    {
+        return QJsonDocument::fromJson(reply->property(k_Answer).toByteArray()).object();
+    }
+
+    // The engine did what it was asked: it answers {"status": true} then
+    static bool confirmed(QNetworkReply* reply)
+    {
+        return reply->error() == QNetworkReply::NoError && httpStatus(reply) == 200 &&
+                answer(reply)["status"].toBool();
     }
 
     QNetworkReply* unpair(const QString& uuid)
@@ -363,14 +438,45 @@ private:
         return api("DELETE", "/api/pin", body);
     }
 
-    QJsonArray pairedDevices() const
+    // The devices paired in the engine, read from its state file. The engine
+    // writes that file anew in place on every change, so a read may find it
+    // empty or half written. That means "not known", never "nobody is
+    // paired": it is read again a few times, and "known" tells whoever must
+    // not act on a list that could not be read.
+    QJsonArray pairedDevices(bool* known = nullptr) const
     {
-        QFile file(m_StatePath);
-        if (m_StatePath.isEmpty() || !file.open(QIODevice::ReadOnly)) {
+        if (known != nullptr) {
+            *known = true;
+        }
+        if (m_StatePath.isEmpty() || !QFileInfo::exists(m_StatePath)) {
+            // A fresh engine has no file yet: nobody is paired
             return QJsonArray();
         }
-        return QJsonDocument::fromJson(file.readAll()).object()
-                .value("root").toObject().value("named_devices").toArray();
+        for (int attempt = 0; attempt < 5; attempt++) {
+            if (attempt > 0) {
+                QThread::msleep(20);
+            }
+            QFile file(m_StatePath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                continue;
+            }
+            QJsonParseError error;
+            QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+            if (error.error != QJsonParseError::NoError || !document.isObject()) {
+                continue;
+            }
+            return document.object().value("root").toObject().value("named_devices").toArray();
+        }
+
+        if (known != nullptr) {
+            *known = false;
+        }
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - m_StateWarned > 60000) {
+            m_StateWarned = now;
+            qWarning() << "Can't read the engine's list of paired devices:" << m_StatePath;
+        }
+        return QJsonArray();
     }
 
     // Every couple of seconds
@@ -411,10 +517,10 @@ private:
         housekeeping();
 
         if (m_PendingReply.isNull()) {
-            QNetworkReply* reply = m_PendingReply = api("GET", "/api/pin");
+            QNetworkReply* reply = m_PendingReply = api("GET", "/api/pin", QJsonObject(), 4000, true);
             connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-                if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200) {
-                    onRequests(QJsonDocument::fromJson(reply->readAll()).object()["pairings"].toArray());
+                if (httpStatus(reply) == 200) {
+                    onRequests(answer(reply)["pairings"].toArray());
                 }
             });
         }
@@ -432,7 +538,13 @@ private:
 
         QHash<QString, QString> newest;
         QStringList extra;
-        const QJsonArray devices = pairedDevices();
+        bool known = false;
+        const QJsonArray devices = pairedDevices(&known);
+        if (!known) {
+            // Caught while the engine was writing it: look again next time
+            m_StateModified = QDateTime();
+            return;
+        }
         for (const QJsonValue& value : devices) {
             QString cert = value["cert"].toString().trimmed();
             QString uuid = value["uuid"].toString();
@@ -492,9 +604,25 @@ private:
         std::shared_ptr<HostSecurity::Pake> pake;
         QString method;             // what the key exchange in progress checks
         int attemptsLeft = 12;
-        bool pinAsked = false;
         qint64 created = 0;
-        QPointer<QTimer> pinTimer;
+        // What it said when it asked and what we found then, for the log
+        int version = 0;
+        bool saidPaired = false;
+        bool enginePaired = false;
+        bool justLetIn = false;
+        // Its old pairing is being removed from the engine
+        QList<QPointer<QNetworkReply>> unpairing;
+    };
+
+    // The number a device pairs with, on its way into the engine
+    struct PinJob {
+        quint64 guest = 0;
+        QString fingerprint, address, name, pin;
+        QPointer<QTimer> timer;     // looks for the device's request in the engine
+        QString pairing;            // that request, once it is found
+        QElapsedTimer clock;
+        int tries = 0;
+        bool over = false;          // answered, or dropped for a newer number
     };
 
     void send(quint64 id, const QJsonObject& message, bool close = false)
@@ -580,15 +708,111 @@ private:
         return false;
     }
 
-    void unpairCertificate(const QByteArray& certPem)
+    // Returns the requests, for whoever has to wait until the engine is done
+    QList<QPointer<QNetworkReply>> unpairCertificate(const QByteArray& certPem, const QString& why)
     {
+        QList<QPointer<QNetworkReply>> replies;
         QSslCertificate certificate(certPem);
         const QJsonArray devices = pairedDevices();
         for (const QJsonValue& value : devices) {
             if (QSslCertificate(value["cert"].toString().toUtf8()) == certificate) {
-                unpair(value["uuid"].toString());
+                qInfo() << "Unpairing" << value["name"].toString() << value["uuid"].toString()
+                        << "in the engine:" << why;
+                replies.append(unpair(value["uuid"].toString()));
             }
         }
+        return replies;
+    }
+
+    // The requests to pair that an address has left waiting in the engine:
+    // a device that pairs anew has given those up. "list" is the engine's
+    // answer to GET /api/pin, taken before the device is told to pair - so
+    // the request it makes after that cannot be among them. Returns the
+    // cancellations, for whoever has to wait until the engine is done.
+    QList<QPointer<QNetworkReply>> cancelRequests(QNetworkReply* list, const QString& address, const QString& fingerprint)
+    {
+        QList<QPointer<QNetworkReply>> replies;
+        if (list->error() != QNetworkReply::NoError || httpStatus(list) != 200) {
+            // The engine is busy or away. The number then goes to the newest
+            // request there is (onPinRequests), which is right most of the time.
+            return replies;
+        }
+
+        // Requests are told apart by the address only, and several devices
+        // may share one (see onPinRequests): what another device's number
+        // has gone to is not ours, and while another device from this
+        // address is pairing, nothing may be cancelled.
+        QSet<QString> taken;
+        bool shared = false;
+        for (const std::shared_ptr<PinJob>& job : std::as_const(m_PinJobs)) {
+            if (!job->pairing.isEmpty()) {
+                taken.insert(job->pairing);
+            }
+            else if (job->address == address && job->fingerprint != fingerprint) {
+                shared = true;
+            }
+        }
+        for (const Guest& other : std::as_const(m_Guests)) {
+            // Let in, and still here: its pairing is going on
+            if (other.granted && other.address == address && other.fingerprint != fingerprint) {
+                shared = true;
+            }
+        }
+
+        const QJsonArray requests = answer(list)["pairings"].toArray();
+        for (const QJsonValue& value : requests) {
+            QString id = value["id"].toString();
+            if (id.isEmpty() || taken.contains(id) ||
+                    HostConfig::plainAddress(value["address"].toString()) != address) {
+                continue;
+            }
+            if (shared) {
+                qInfo() << "Pairing: leaving the requests from" << address
+                        << "in the engine alone, another device pairs from there";
+                break;
+            }
+            qInfo() << "Pairing: cancelling a request that" << address
+                    << "has left in the engine, it pairs anew:" << id.left(8);
+            m_Rejected.insert(id);
+            replies.append(reject(id));
+        }
+        return replies;
+    }
+
+    // Sends the message once the given requests to the engine have ended, or
+    // when the time is up, whichever comes first. "spentMs" is how much of
+    // the time has gone already.
+    void sendAfter(const QList<QPointer<QNetworkReply>>& replies, int limitMs, quint64 id, const QJsonObject& message,
+                   int spentMs = 0)
+    {
+        auto left = std::make_shared<int>(0);
+        auto sent = std::make_shared<bool>(false);
+        auto go = [this, id, message, sent]() {
+            if (!*sent) {
+                *sent = true;
+                send(id, message);
+            }
+        };
+        for (const QPointer<QNetworkReply>& reply : replies) {
+            if (!reply.isNull() && !reply->isFinished()) {
+                ++*left;
+                connect(reply.data(), &QNetworkReply::finished, this, [left, go]() {
+                    if (--*left == 0) {
+                        go();
+                    }
+                });
+            }
+        }
+        if (*left == 0) {
+            go();
+            return;
+        }
+        QTimer::singleShot(qMax(0, limitMs - spentMs), this, [sent, go, limitMs]() {
+            if (!*sent) {
+                qWarning() << "The engine has not answered in" << limitMs << "ms, not waiting for it any longer";
+                go();
+            }
+        });
     }
 
     // Wrong codes and passwords: nobody gets to try them all
@@ -607,7 +831,6 @@ private:
 
     void grant(Guest& guest, const QString& how)
     {
-        qInfo() << "Letting in" << guest.address << guest.name << "-" << how;
         guest.granted = true;
         guest.waiting = false;
         guest.pake.reset();
@@ -644,17 +867,76 @@ private:
 
         QJsonObject message;
         message["t"] = "granted";
+        // From this version on a second number from the same device is safe
+        // here: it replaces the first, and goes into the newest request of
+        // the device. The device relies on it when it tries a pairing again.
+        message["v"] = 3;
         // Paired before: the engine only has to be told to let it in again.
         // Otherwise the device pairs now, and sends the number for it here.
         QNetworkReply* reply = guest.knowsUs ? enableCertificate(guest.certPem, true) : nullptr;
-        message["pair"] = reply == nullptr;
-        if (reply == nullptr) {
-            send(guest.id, message);
+        bool pair = reply == nullptr;
+        message["pair"] = pair;
+        qInfo() << "Letting in" << guest.address << guest.name << "-" << how
+                << "- v" << guest.version << "paired:" << guest.saidPaired
+                << "certificatePaired:" << guest.enginePaired << "justLetIn:" << guest.justLetIn
+                << "pair:" << pair;
+
+        quint64 id = guest.id;
+        if (pair) {
+            // The old pairing has to be gone before the new one is made: the
+            // engine refuses a device it has on its list twice. So have the
+            // requests to pair that this address has given up (a pairing
+            // that hung, a window that was closed). The engine keeps those
+            // for minutes, and the number of the new pairing gets here
+            // before the device's new request gets to the engine: it would
+            // go to one of them. They are cancelled before the device is
+            // told to pair. All of this not for long, though: a device that
+            // hears nothing takes us for an agent of an old version after
+            // 3.5 seconds.
+            static const int limitMs = 1500;
+            QList<QPointer<QNetworkReply>> unpairing = guest.unpairing;
+            guest.unpairing.clear();
+            QElapsedTimer clock;
+            clock.start();
+            QNetworkReply* list = api("GET", "/api/pin", QJsonObject(), limitMs);
+            connect(list, &QNetworkReply::finished, this,
+                    [this, list, unpairing, clock, id, message, address, fingerprint]() {
+                QList<QPointer<QNetworkReply>> pending = unpairing;
+                pending.append(cancelRequests(list, address, fingerprint));
+                sendAfter(pending, limitMs, id, message, (int)clock.elapsed());
+            });
             return;
         }
-        quint64 id = guest.id;
-        connect(reply, &QNetworkReply::finished, this, [this, id, message]() {
-            send(id, message);
+
+        QByteArray certPem = guest.certPem;
+        connect(reply, &QNetworkReply::finished, this, [this, id, message, certPem, fingerprint, reply]() {
+            if (confirmed(reply)) {
+                send(id, message);
+                return;
+            }
+            if (!m_Awaiting.contains(fingerprint) && m_SessionFingerprint != fingerprint) {
+                // "Disconnect" was pressed here meanwhile, or the settings
+                // changed: the access is taken away again, and asking the
+                // engine once more would give it back
+                qInfo() << "The engine did not confirm that the device is switched on, and it is not"
+                        << "let in any more: not asking again";
+                send(id, message);
+                return;
+            }
+            // The device is told it needs no pairing, so the engine has to
+            // let it in: ask once more before it comes
+            qWarning() << "The engine did not confirm that the device is switched on, asking once more";
+            QNetworkReply* again = enableCertificate(certPem, true);
+            if (again == nullptr) {
+                send(id, message);
+                return;
+            }
+            connect(again, &QNetworkReply::finished, this, [this, id, message, again]() {
+                if (!confirmed(again)) {
+                    qWarning() << "The engine still has not switched the device on: it will be refused there";
+                }
+                send(id, message);
+            });
         });
     }
 
@@ -703,11 +985,20 @@ private:
             // What is left of its previous session in the engine. A device
             // that has lost our certificate (or is older than this scheme)
             // pairs anew, the others are only switched off until let in.
-            guest.knowsUs = message["v"].toInt() >= 2 && message["paired"].toBool() && certificatePaired(certPem);
+            guest.version = message["v"].toInt();
+            guest.saidPaired = message["paired"].toBool();
+            guest.enginePaired = certificatePaired(certPem);
+            guest.knowsUs = guest.version >= 2 && guest.saidPaired && guest.enginePaired;
             bool justLetIn = m_Awaiting.contains(guest.fingerprint) &&
                     m_Awaiting[guest.fingerprint].second > guest.created;
+            guest.justLetIn = justLetIn;
             if (!guest.knowsUs) {
-                unpairCertificate(certPem);
+                // It starts over. The number of a pairing it has given up
+                // must not be typed into the request of the one it makes now.
+                stopPinJobs(guest.fingerprint, 0, "the device asks to be let in again");
+                guest.unpairing = unpairCertificate(certPem, address + " asks as a device that has no pairing with us (v " +
+                                                    QString::number(guest.version) + ", paired: " +
+                                                    (guest.saidPaired ? "true" : "false") + ")");
             }
             else if (!justLetIn) {
                 enableCertificate(certPem, false);
@@ -887,60 +1178,213 @@ private:
             reply["left"] = guest.attemptsLeft;
             send(id, reply);
         }
-        else if (type == "pin" && guest.granted && guest.pinTimer.isNull() && !guest.pinAsked) {
-            guest.pinAsked = true;
+        else if (type == "pin" && guest.granted) {
             // The device has started the engine's own pairing; we type its
             // number in for the user
-            QString pin = message["pin"].toString();
-            QString name = guest.name;
-            QString from = guest.address;
-            auto tries = std::make_shared<int>(0);
-            guest.pinTimer = new QTimer(this);
-            QPointer<QTimer> timer = guest.pinTimer;
-            connect(timer, &QTimer::timeout, this, [this, id, timer, pin, name, from, tries]() {
-                if (timer.isNull()) {
-                    return;
-                }
-                if (++*tries > 60) {
-                    timer->deleteLater();
-                    QJsonObject reply;
-                    reply["t"] = "paired";
-                    reply["ok"] = false;
-                    send(id, reply, true);
-                    return;
-                }
-                if (!m_PinReply.isNull()) {
-                    return;
-                }
-                QNetworkReply* list = m_PinReply = api("GET", "/api/pin");
-                connect(list, &QNetworkReply::finished, this, [this, list, id, timer, pin, name, from]() {
-                    if (timer.isNull()) {
-                        return;
-                    }
-                    const QJsonArray requests = QJsonDocument::fromJson(list->readAll()).object()["pairings"].toArray();
-                    for (const QJsonValue& value : requests) {
-                        if (HostConfig::plainAddress(value["address"].toString()) != from || !timer->isActive()) {
-                            continue;
-                        }
-                        timer->stop();
-                        timer->deleteLater();
+            startPin(guest, message["pin"].toString());
+        }
+    }
 
-                        QJsonObject body;
-                        body["pairing_id"] = value["id"].toString();
-                        body["pin"] = pin;
-                        body["name"] = name;
-                        QNetworkReply* submit = api("POST", "/api/pin", body);
-                        connect(submit, &QNetworkReply::finished, this, [this, submit, id]() {
-                            QJsonObject reply;
-                            reply["t"] = "paired";
-                            reply["ok"] = QJsonDocument::fromJson(submit->readAll()).object()["status"].toBool();
-                            send(id, reply, true);
-                        });
-                        return;
-                    }
-                });
+    // --- The number of the engine's own pairing ---
+
+    // One number per device at a time. A device that sends another one has
+    // given the earlier pairing up and started a new one (it does so when a
+    // pairing fails or hangs): the earlier number must not reach the new
+    // request, and the new number must not wait behind the earlier one.
+    void startPin(Guest& guest, const QString& pin)
+    {
+        stopPinJobs(guest.fingerprint, guest.id, "it sent a new one");
+
+        auto job = std::make_shared<PinJob>();
+        job->guest = guest.id;
+        job->fingerprint = guest.fingerprint;
+        job->address = guest.address;
+        job->name = guest.name;
+        job->pin = pin;
+        job->clock.start();
+        job->timer = new QTimer(this);
+        m_PinJobs.append(job);
+        qInfo() << "Pairing: a number came from" << job->address << job->name
+                << "- looking for its request in the engine";
+
+        // Ends by itself, whether the device is still listening or not: it
+        // may be pairing all right while the answer just can't reach it
+        connect(job->timer, &QTimer::timeout, this, [this, job]() {
+            if (job->over) {
+                return;
+            }
+            if (++job->tries > 60) {
+                finishPin(job, false, "no request of the device came to the engine");
+                return;
+            }
+            if (!m_PinReply.isNull()) {
+                return;
+            }
+            QNetworkReply* list = m_PinReply = api("GET", "/api/pin", QJsonObject(), 4000, true);
+            connect(list, &QNetworkReply::finished, this, [this, list, job]() {
+                onPinRequests(job, list);
             });
-            guest.pinTimer->start(250);
+        });
+        job->timer->start(250);
+    }
+
+    void onPinRequests(const std::shared_ptr<PinJob>& job, QNetworkReply* list)
+    {
+        if (job->over || job->timer.isNull() || !job->timer->isActive()) {
+            return;
+        }
+        if (list->error() != QNetworkReply::NoError || httpStatus(list) != 200) {
+            // The engine is busy or away: the next round asks again
+            return;
+        }
+
+        // Requests are told apart by the address only, and several devices
+        // may share one: what another device's number has already gone to
+        // is not ours, and while another one from this address still looks
+        // for its request, nothing may be cancelled.
+        QSet<QString> taken;
+        bool shared = false;
+        for (const std::shared_ptr<PinJob>& other : std::as_const(m_PinJobs)) {
+            if (other == job) {
+                continue;
+            }
+            if (!other->pairing.isEmpty()) {
+                taken.insert(other->pairing);
+            }
+            else if (other->address == job->address) {
+                shared = true;
+            }
+        }
+
+        QStringList ids;
+        const QJsonArray requests = answer(list)["pairings"].toArray();
+        for (const QJsonValue& value : requests) {
+            QString id = value["id"].toString();
+            if (!id.isEmpty() && !taken.contains(id) &&
+                    HostConfig::plainAddress(value["address"].toString()) == job->address) {
+                ids << id;
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+
+        // The engine lists the oldest first, and keeps for minutes what a
+        // device has asked and given up. The newest request is the one this
+        // number was made for; an older one would take the number, fail, and
+        // leave the device waiting. So the older ones go.
+        int count = ids.size();
+        job->pairing = ids.takeLast();
+        job->timer->stop();
+        job->timer->deleteLater();
+        qInfo() << "Pairing: requests from" << job->address << "in the engine:" << count
+                << "- the number goes to" << job->pairing.left(8)
+                << job->clock.elapsed() << "ms after it came";
+
+        if (shared && !ids.isEmpty()) {
+            qInfo() << "Pairing: leaving the other requests alone, another device pairs from" << job->address;
+            ids.clear();
+        }
+        if (ids.isEmpty()) {
+            submitPin(job);
+            return;
+        }
+
+        // The engine serves one request at a time, and checking a number
+        // takes it seconds: the older requests are cancelled first
+        auto left = std::make_shared<int>(ids.size());
+        for (const QString& id : std::as_const(ids)) {
+            qInfo() << "Pairing: cancelling an older request from" << job->address << id.left(8);
+            m_Rejected.insert(id);
+            connect(reject(id), &QNetworkReply::finished, this, [this, job, left]() {
+                if (--*left == 0) {
+                    submitPin(job);
+                }
+            });
+        }
+    }
+
+    void submitPin(const std::shared_ptr<PinJob>& job)
+    {
+        if (job->over) {
+            return;
+        }
+
+        QJsonObject body;
+        body["pairing_id"] = job->pairing;
+        body["pin"] = job->pin;
+        body["name"] = job->name;
+        // The engine answers only when the device has finished the pairing,
+        // and gives it ten seconds for that. The usual four would cut a
+        // pairing that goes well off and call it failed.
+        QNetworkReply* submit = api("POST", "/api/pin", body, 15000);
+        QElapsedTimer clock;
+        clock.start();
+        connect(submit, &QNetworkReply::finished, this, [this, job, submit, clock]() {
+            bool ok = confirmed(submit);
+            QString how = QString("the engine answered HTTP %1 in %2 ms").arg(httpStatus(submit)).arg(clock.elapsed());
+            if (job->over) {
+                qInfo().noquote() << "Pairing: the number that was dropped got its answer too:"
+                                  << (ok ? "paired," : "not paired,") << how;
+                return;
+            }
+            finishPin(job, ok, how);
+        });
+    }
+
+    void finishPin(const std::shared_ptr<PinJob>& which, bool ok, const QString& how)
+    {
+        // A copy of our own: the caller's goes with the timer it belongs to
+        std::shared_ptr<PinJob> job = which;
+        if (job->over) {
+            return;
+        }
+        job->over = true;
+        m_PinJobs.removeAll(job);
+        if (!job->timer.isNull()) {
+            job->timer->stop();
+            job->timer->deleteLater();
+        }
+
+        if (ok) {
+            qInfo().noquote() << "Pairing:" << job->address << job->name << "is paired -" << how
+                              << "-" << job->clock.elapsed() << "ms after its number came";
+        }
+        else {
+            qWarning().noquote() << "Pairing:" << job->address << job->name << "is not paired -" << how
+                                 << "-" << job->clock.elapsed() << "ms after its number came";
+        }
+        QJsonObject reply;
+        reply["t"] = "paired";
+        reply["ok"] = ok;
+        send(job->guest, reply, true);
+    }
+
+    // Drops the numbers of a device that are still on their way. "spare" is
+    // the connection that goes on (it has just sent a new number); the others
+    // are told that nothing came of theirs, and closed.
+    void stopPinJobs(const QString& fingerprint, quint64 spare, const char* why)
+    {
+        for (int i = m_PinJobs.size() - 1; i >= 0; i--) {
+            std::shared_ptr<PinJob> job = m_PinJobs[i];
+            if (job->fingerprint != fingerprint) {
+                continue;
+            }
+            m_PinJobs.removeAt(i);
+            job->over = true;
+            if (!job->timer.isNull()) {
+                job->timer->stop();
+                job->timer->deleteLater();
+            }
+            qInfo() << "Pairing: dropped the earlier number of" << job->address << job->name << "-" << why
+                    << (job->pairing.isEmpty() ? "(its request had not come to the engine)" :
+                                                 "(the engine was checking it)");
+            if (job->guest != spare) {
+                QJsonObject reply;
+                reply["t"] = "paired";
+                reply["ok"] = false;
+                send(job->guest, reply, true);
+            }
         }
     }
 
@@ -957,11 +1401,8 @@ private:
             entry["result"] = "cancelled";
             HostJournal::add(HostJournal::incomingPath(), entry);
         }
-        if (!it->pinTimer.isNull()) {
-            // It may still be pairing: the answer just can't reach it
-            QTimer* timer = it->pinTimer;
-            QTimer::singleShot(15000, timer, [timer]() { timer->stop(); timer->deleteLater(); });
-        }
+        // A number of it that is on its way into the engine goes on (see
+        // startPin): it may still be pairing
         m_Guests.erase(it);
         if (wasWaiting) {
             refreshPrompt();
@@ -1045,6 +1486,13 @@ private:
         QJsonObject device = HostSecurity::load()["devices"].toObject()[fingerprint].toObject();
 
         m_Awaiting.remove(fingerprint);
+        // The device whose session is on comes with one more link (another
+        // window of it has started). The older link gives way to this one and
+        // is reported as gone in a moment: that is not the end of the session.
+        m_LinkReplaced = m_SessionUp && m_SessionFingerprint == fingerprint;
+        if (m_LinkReplaced) {
+            qInfo() << "Another link of the device whose session is on: the newer one replaces the older";
+        }
         if (m_SessionFingerprint != fingerprint && !m_SessionCert.isEmpty()) {
             // Somebody else has taken over
             enableCertificate(m_SessionCert, false);
@@ -1083,9 +1531,30 @@ private:
         publishHostInfo();
     }
 
+    // A link that takes the place of another one is reported in this order:
+    // who it is (onLinkPeer), the old link down, the new link up.
     void onLinkChanged(bool up)
     {
-        if (!up && m_SessionUp) {
+        if (up) {
+            m_LinkReplaced = false;
+            if (!m_SessionUp && !m_SessionCert.isEmpty()) {
+                // The link that went down a moment ago was the one this link
+                // has replaced. Without this the session would count as over
+                // a few seconds later, and the device would be switched off
+                // in the engine with its picture running.
+                m_SessionUp = true;
+                updateTrayLabel();
+            }
+            return;
+        }
+
+        if (m_LinkReplaced) {
+            // The older link of the same device: its session goes on, and
+            // the privacy mode with it
+            m_LinkReplaced = false;
+            return;
+        }
+        if (m_SessionUp) {
             // Nobody is looking any more: the screen goes back to its owner
             setPrivacy(false);
             m_SessionUp = false;
@@ -1102,9 +1571,15 @@ private:
         if (m_Clean || !QFileInfo::exists(m_StatePath)) {
             return;
         }
+
+        bool readable = false;
+        const QJsonArray devices = pairedDevices(&readable);
+        if (!readable) {
+            // Caught while the engine was writing its list: next time
+            return;
+        }
         m_Clean = true;
 
-        const QJsonArray devices = pairedDevices();
         qint64 now = QDateTime::currentMSecsSinceEpoch();
         HostSecurity::modify([&](QJsonObject& store) {
             if (store["migrated"].toBool()) {
@@ -1195,12 +1670,25 @@ private:
         m_SessionJournal.clear();
     }
 
-    void endSession()
+    // "spareAwaited" is for a session that ended by itself; whoever takes the
+    // access away (kick, revokeAll) switches the device off in any case
+    void endSession(bool spareAwaited = false)
     {
         closeJournal(QString());
         setPrivacy(false);
         if (!m_SessionCert.isEmpty()) {
-            enableCertificate(m_SessionCert, false);
+            auto awaited = m_Awaiting.constFind(m_SessionFingerprint);
+            if (spareAwaited && awaited != m_Awaiting.constEnd() &&
+                    awaited->second > QDateTime::currentMSecsSinceEpoch()) {
+                // The same device has been let in again meanwhile and is on
+                // its way: switching it off now would shut the door that has
+                // just been opened for it. If it never comes, it is switched
+                // off when its time is up (housekeeping).
+                qInfo() << "Not switching the device off in the engine: it was let in again and is on its way";
+            }
+            else {
+                enableCertificate(m_SessionCert, false);
+            }
             if (m_Clip != nullptr) {
                 // The clipboard and the files go with the picture
                 m_Clip->dropPeer();
@@ -1286,6 +1774,8 @@ private:
         // Let in, paired, and never showed up
         for (auto it = m_Awaiting.begin(); it != m_Awaiting.end(); ) {
             if (now > it->second) {
+                qInfo() << "A device that was let in did not come with its session in time:" << it.key().left(8)
+                        << "- switching it off in the engine";
                 enableCertificate(it->first, false);
                 it = m_Awaiting.erase(it);
             }
@@ -1300,7 +1790,7 @@ private:
         if (!m_SessionUp && !m_SessionCert.isEmpty() &&
                 now - m_SessionDown > SESSION_END_MS && now > m_ReconnectUntil) {
             qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is over";
-            endSession();
+            endSession(true);
         }
 
         // Nobody stays switched on in the engine without a reason we know of. This
@@ -1355,7 +1845,7 @@ private:
         ++*left;
         QNetworkReply* reply = api("GET", "/api/pin");
         connect(reply, &QNetworkReply::finished, this, [this, reply, from, left, finished]() {
-            const QJsonArray requests = QJsonDocument::fromJson(reply->readAll()).object()["pairings"].toArray();
+            const QJsonArray requests = answer(reply)["pairings"].toArray();
             for (const QJsonValue& value : requests) {
                 if (HostConfig::plainAddress(value["address"].toString()) == from) {
                     ++*left;
@@ -1458,6 +1948,10 @@ private:
     QSet<QString> m_Rejected;
     QVector<QPair<qint64, QString>> m_Wrong;
     QPointer<QNetworkReply> m_PinReply;
+    QList<std::shared_ptr<PinJob>> m_PinJobs;                // numbers on their way into the engine
+    bool m_LinkReplaced = false;                             // the link about to go down gave way to a newer one
+    QString m_RoutineFailure;                                // the last failed poll of the engine that was logged
+    mutable qint64 m_StateWarned = 0;
     QProcess m_Prompt;
     QString m_ServerFingerprint;
     bool m_Clean = false;

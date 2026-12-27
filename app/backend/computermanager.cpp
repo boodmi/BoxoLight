@@ -90,6 +90,18 @@ static VerifiedServerIdentity fetchVerifiedServerIdentity(const NvAddress& addre
     return out;
 }
 
+// BoxoLight: who answers at this address, proven by the certificate it holds
+// the key of. Blocks for up to timeoutMs, so it is for worker threads only.
+QString ComputerManager::verifiedServerIdAt(const NvAddress& address, uint16_t httpsPort, uint32_t timeoutMs)
+{
+    if (httpsPort == 0) {
+        return QString();
+    }
+
+    VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, httpsPort, timeoutMs);
+    return verified.valid ? verified.serverId : QString();
+}
+
 static bool legacyPairedCertMatchesIdentity(const QSslCertificate& savedCert,
                                             const NvAddress& address,
                                             uint16_t httpsPort,
@@ -153,10 +165,20 @@ private:
         bool isCaTrusted = NvComputer::isCaTrustedServerId(serverId);
         NvHTTP http(address, httpsPort, serverCert, !isNvidiaServerSoftware, nam, isCaTrusted);
 
+        // BoxoLight: why a round failed is written to the log by run()
+        m_FailReason = address.toString() + ": the answer did not pass the checks";
+
         QString serverInfo;
         try {
             serverInfo = http.getServerInfo(NvHTTP::NvLogLevel::NVLL_NONE, true);
+        } catch (const GfeHttpResponseException& e) {
+            m_FailReason = address.toString() + ": " + e.toQString();
+            return false;
+        } catch (const QtNetworkReplyException& e) {
+            m_FailReason = address.toString() + ": " + e.toQString();
+            return false;
         } catch (...) {
+            m_FailReason = address.toString() + ": no answer";
             return false;
         }
 
@@ -172,6 +194,7 @@ private:
             uint16_t verifiedHttpsPort = http.httpsPort();
             VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, verifiedHttpsPort, IDENTITY_POLL_TIMEOUT_MS);
             if (!verified.valid) {
+                m_FailReason = address.toString() + QString(": its certificate could not be checked (status %1)").arg(verified.status);
                 return false;
             }
 
@@ -272,6 +295,9 @@ private:
                 VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
                 if (!verified.valid || verified.serverId != serverId) {
                     qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
+                    m_FailReason = address.toString() + (verified.valid ?
+                                QString(": another computer answers there") :
+                                QString(": its certificate could not be checked (status %1)").arg(verified.status));
                     return false;
                 }
             }
@@ -283,6 +309,9 @@ private:
             VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
             if (!verified.valid || verified.serverId != serverId) {
                 qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
+                m_FailReason = address.toString() + (verified.valid ?
+                            QString(": another computer answers there") :
+                            QString(": its certificate could not be checked (status %1)").arg(verified.status));
                 return false;
             }
 
@@ -334,6 +363,11 @@ private:
         // ensures that the NAM's worker thread will inherit our lower priority.
         QNetworkAccessManager nam;
 
+        // BoxoLight: whoever started the polling waits to hear about the host.
+        // If what we remember of it is still true, nothing "changes" - so the
+        // first round tells what it found in any case.
+        bool firstRound = true;
+
         // Always fetch the applist the first time
         int pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
         while (!isInterruptionRequested()) {
@@ -344,6 +378,7 @@ private:
                 QReadLocker lock(&m_Computer->lock);
                 wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
             }
+            m_FailReason.clear();
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
                 for (auto& address : m_Computer->uniqueAddresses()) {
                     if (isInterruptionRequested()) {
@@ -364,11 +399,17 @@ private:
             // Check if we failed after all retry attempts
             if (!online) {
                 QWriteLocker lock(&m_Computer->lock);
+                qInfo().noquote() << "Polling" << m_Computer->name << "failed -" << m_FailReason;
                 if (m_Computer->state != NvComputer::CS_OFFLINE) {
                     qInfo() << m_Computer->name << "is now offline";
                     m_Computer->state = NvComputer::CS_OFFLINE;
                     stateChanged = true;
                 }
+            }
+
+            if (firstRound) {
+                firstRound = false;
+                stateChanged = true;
             }
 
             // Grab the applist if it's empty or it's been long enough that we need to refresh
@@ -413,6 +454,7 @@ signals:
 private:
     ComputerManager* m_ComputerManager;
     QSharedPointer<NvComputer> m_Computer;
+    QString m_FailReason;
 };
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
@@ -1167,6 +1209,13 @@ void ComputerManager::stopPollingAsync()
     QWriteLocker lock(&m_Lock);
 
     Q_ASSERT(m_PollingRef > 0);
+    // BoxoLight: one stop too many must not take the count below zero. The
+    // next start would only bring it back to zero, and no host would be
+    // polled again until the program is restarted (see startPollingComputer).
+    if (m_PollingRef <= 0) {
+        qWarning() << "The polling was asked to stop once more than it was started";
+        return;
+    }
     if (--m_PollingRef > 0) {
         return;
     }

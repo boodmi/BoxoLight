@@ -65,9 +65,21 @@ Item {
     Connections {
         target: shell
 
-        // The window of the connection has taken over
-        function onSessionNotice(what) {
-            quickConnect.sessionAppeared()
+        // Main window: the window of a connection tells how it is doing, and
+        // is told whether it is still waited for
+        function onSessionNotice(id, what, text) {
+            shell.answerNotice(quickConnect.sessionNotice(id, what, text))
+        }
+
+        // Window of a connection: Cancel was pressed in the main window.
+        // Once the desktop is opening it is too late for that.
+        function onStopRequested() {
+            if (connectView.sessionMode && !connectView.sessionStreaming && !window.visible) {
+                sessionStartTimer.stop()
+                connectView.autoConnectPending = false
+                quickConnect.cancel()
+                window.sessionOver()
+            }
         }
     }
 
@@ -141,13 +153,32 @@ Item {
             if (connectView.sessionMode && state === QuickConnect.Idle) {
                 sessionIdleTimer.restart()
             }
-            if (connectView.sessionMode && !window.visible &&
-                    (state === QuickConnect.Failed || state === QuickConnect.Authorizing ||
-                     (state === QuickConnect.Pairing && !quickConnect.silentPairing))) {
-                // Something to tell or to ask after all
+            if (connectView.sessionMode && !window.visible && state === QuickConnect.Failed) {
+                // The main window, which is showing the progress, shows the
+                // error too, and this window goes away unseen. If nobody is
+                // there to take it, it comes out and tells it itself.
+                if (shell.notifyMain("failed", quickConnect.errorText)) {
+                    window.sessionOver()
+                    return
+                }
                 window.show()
                 window.raise()
             }
+            else if (connectView.sessionMode && !window.visible &&
+                    (state === QuickConnect.Authorizing ||
+                     (state === QuickConnect.Pairing && !quickConnect.silentPairing))) {
+                // Something to ask, and no main window to ask it (the main
+                // window does the asking otherwise, see QuickConnect::handBack)
+                window.show()
+                window.raise()
+            }
+        }
+
+        // Main window: the window of a connection has left an error here
+        // while this one was in the tray or on another page
+        onAttentionNeeded: {
+            window.showPage("connect")
+            window.bringForward()
         }
 
         onSessionCreated: function(appName, session, isResume) {
@@ -339,7 +370,7 @@ Item {
                         Layout.preferredHeight: 54
                         Layout.preferredWidth: 190
                         font.pointSize: 12
-                        visible: quickConnect.state !== QuickConnect.Connecting
+                        visible: !connectView.busy
                         enabled: !connectView.busy && !connectView.pairing && addressField.text.trim().length > 0
                         text: connectView.sessionMode ? qsTr("Try again") : qsTr("Connect")
                         onClicked: connectView.startConnection()
@@ -350,7 +381,13 @@ Item {
                         Layout.preferredWidth: 190
                         font.pointSize: 12
                         primary: false
-                        visible: quickConnect.state === QuickConnect.Connecting
+                        // Whenever there is nothing to do but wait: looking
+                        // for the computer, the pairing it does by itself,
+                        // the desktop opening
+                        visible: connectView.busy
+                        // Greyed once the window of the connection has begun
+                        // to open the desktop: that cannot be stopped from here
+                        enabled: quickConnect.cancellable
                         text: qsTr("Cancel")
                         onClicked: quickConnect.cancel()
                     }
@@ -359,7 +396,9 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
-                    Layout.preferredHeight: 26
+                    // Taller when an error takes more than a line: the card
+                    // grows with it
+                    Layout.minimumHeight: 26
                     spacing: 10
                     opacity: quickConnect.state !== QuickConnect.Idle ? 1.0 : 0.0
                     Behavior on opacity { NumberAnimation { duration: 150 } }
@@ -374,9 +413,14 @@ Item {
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        maximumLineCount: 3
+                        // An error that the window of a connection has left
+                        // here comes with its advice (which ports to check),
+                        // and that window is gone: it has to fit
+                        maximumLineCount: quickConnect.state === QuickConnect.Failed ? 8 : 3
                         elide: Text.ElideRight
                         font.pointSize: 10
+                        // An error may quote what the other computer said
+                        textFormat: Text.PlainText
                         color: quickConnect.state === QuickConnect.Failed ? "#FF8A8A" : Material.foreground
                         text: {
                             switch (quickConnect.state) {
