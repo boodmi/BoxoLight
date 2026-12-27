@@ -2,7 +2,8 @@
 #include "utils.h"
 
 #include <QSettings>
-#include <QTranslator>
+#include "backend/boxolang.h"
+#include "host/hostconfig.h"
 #include <QCoreApplication>
 #include <QLocale>
 #include <QReadWriteLock>
@@ -50,7 +51,6 @@
 #define SER_SWAPFACEBUTTONS "swapfacebuttons"
 #define SER_CAPTURESYSKEYS "capturesyskeys"
 #define SER_KEEPAWAKE "keepawake"
-#define SER_LANGUAGE "language"
 #define SER_RENDERER "renderer"
 #define SER_SHOWLOCALCURSOR "showlocalcursor"
 #define SER_SHOWBUBBLE "showbubble"
@@ -186,8 +186,6 @@ void StreamingPreferences::reload()
     uiDisplayMode = static_cast<UIDisplayMode>(settings.value(SER_UIDISPLAYMODE,
                                                static_cast<int>(settings.value(SER_STARTWINDOWED, true).toBool() ? UIDisplayMode::UI_WINDOWED
                                                                                                                  : UIDisplayMode::UI_MAXIMIZED)).toInt());
-    language = static_cast<Language>(settings.value(SER_LANGUAGE,
-                                                    static_cast<int>(Language::LANG_AUTO)).toInt());
 
 
     // Perform default settings updates as required based on last default version
@@ -214,126 +212,41 @@ void StreamingPreferences::reload()
 
 bool StreamingPreferences::retranslate()
 {
-    static QTranslator* translator = nullptr;
-
-#if QT_VERSION < QT_VERSION_CHECK(5, 10, 0)
-    if (m_QmlEngine != nullptr) {
-        // Dynamic retranslation is not supported until Qt 5.10
-        return false;
-    }
-#endif
-
-    QTranslator* newTranslator = new QTranslator();
-    QString languageSuffix = getSuffixFromLanguage(language);
-
-    // Remove the old translator, even if we can't load a new one.
-    // Otherwise we'll be stuck with the old translated values instead
-    // of defaulting to English.
-    if (translator != nullptr) {
-        QCoreApplication::removeTranslator(translator);
-        delete translator;
-        translator = nullptr;
-    }
-
-    if (newTranslator->load(QString(":/languages/qml_") + languageSuffix)) {
-        qInfo() << "Successfully loaded translation for" << languageSuffix;
-
-        translator = newTranslator;
-        QCoreApplication::installTranslator(translator);
-    }
-    else {
-        qInfo() << "No translation available for" << languageSuffix;
-        delete newTranslator;
-    }
+    BoxoLang::apply();
 
     if (m_QmlEngine != nullptr) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
-        // This is a dynamic retranslation from the settings page.
-        // We have to kick the QML engine into reloading our text.
+        // A change made on the settings page: the texts on screen are
+        // evaluated again
         m_QmlEngine->retranslate();
-#else
-        // Unreachable below Qt 5.10 due to the check above
-        Q_ASSERT(false);
-#endif
     }
-    else {
-        // This is a translation from a non-QML context, which means
-        // it is probably app startup. There's nothing to refresh.
-    }
-
     return true;
 }
 
-QString StreamingPreferences::getSuffixFromLanguage(StreamingPreferences::Language lang)
+QString StreamingPreferences::uiLanguage() const
 {
-    switch (lang)
-    {
-    case LANG_DE:
-        return "de";
-    case LANG_EN:
-        return "en";
-    case LANG_FR:
-        return "fr";
-    case LANG_ZH_CN:
-        return "zh_CN";
-    case LANG_NB_NO:
-        return "nb_NO";
-    case LANG_RU:
-        return "ru";
-    case LANG_ES:
-        return "es";
-    case LANG_JA:
-        return "ja";
-    case LANG_VI:
-        return "vi";
-    case LANG_TH:
-        return "th";
-    case LANG_KO:
-        return "ko";
-    case LANG_HU:
-        return "hu";
-    case LANG_NL:
-        return "nl";
-    case LANG_SV:
-        return "sv";
-    case LANG_TR:
-        return "tr";
-    case LANG_UK:
-        return "uk";
-    case LANG_ZH_TW:
-        return "zh_TW";
-    case LANG_PT:
-        return "pt";
-    case LANG_PT_BR:
-        return "pt_BR";
-    case LANG_EL:
-        return "el";
-    case LANG_IT:
-        return "it";
-    case LANG_HI:
-        return "hi";
-    case LANG_PL:
-        return "pl";
-    case LANG_CS:
-        return "cs";
-    case LANG_HE:
-        return "he";
-    case LANG_CKB:
-        return "ckb";
-    case LANG_LT:
-        return "lt";
-    case LANG_ET:
-        return "et";
-    case LANG_BG:
-        return "bg";
-    case LANG_EO:
-        return "eo";
-    case LANG_TA:
-        return "ta";
-    case LANG_AUTO:
-    default:
-        return QLocale::system().name();
+    return BoxoLang::saved();
+}
+
+void StreamingPreferences::setUiLanguage(const QString& code)
+{
+    if (code != BoxoLang::saved()) {
+        BoxoLang::save(code);
+        QSettings().sync();
+        retranslate();
+        // The background process has texts of its own: the tray menu, the request window
+        HostConfig::agentCommand("language", 300);
+        emit languageChanged();
     }
+}
+
+QString StreamingPreferences::currentLanguage() const
+{
+    return BoxoLang::current();
+}
+
+QVariantList StreamingPreferences::languages() const
+{
+    return BoxoLang::available();
 }
 
 void StreamingPreferences::save()
@@ -378,7 +291,6 @@ void StreamingPreferences::save()
     settings.setValue(SER_RENDERER, static_cast<int>(rendererSelection));
     settings.setValue(SER_WINDOWMODE, static_cast<int>(windowMode));
     settings.setValue(SER_UIDISPLAYMODE, static_cast<int>(uiDisplayMode));
-    settings.setValue(SER_LANGUAGE, static_cast<int>(language));
     settings.setValue(SER_DEFAULTVER, CURRENT_DEFAULT_VER);
     settings.setValue(SER_SWAPMOUSEBUTTONS, swapMouseButtons);
     settings.setValue(SER_MUTEONFOCUSLOSS, muteOnFocusLoss);

@@ -18,6 +18,8 @@
 #include <memory>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QSettings>
+#include "backend/boxolang.h"
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -176,12 +178,12 @@ private:
         }
 
         QVector<BoxoTray::Item> items;
-        items.append({ "Компьютер доступен для подключения", nullptr });
+        items.append({ Tr("This computer accepts connections"), nullptr });
         items.append({ QString(), nullptr });
-        items.append({ "Открыть BoxoLight", []() { HostConfig::openMainWindow(); } });
-        items.append({ "Перестать принимать подключения", []() { QCoreApplication::quit(); } });
+        items.append({ Tr("Open BoxoLight"), []() { HostConfig::openMainWindow(); } });
+        items.append({ Tr("Stop accepting connections"), []() { QCoreApplication::quit(); } });
 
-        if (m_Tray.show("BoxoLight — компьютер доступен для подключения", items)) {
+        if (m_Tray.show(Tr("BoxoLight — this computer accepts connections"), items)) {
             qInfo() << "Tray icon shown";
             m_TrayTimer.stop();
         }
@@ -267,7 +269,7 @@ private:
         }
         connect(m_Clip, &ClipLink::dropReceived, this, [this](QString directory, int count) {
             qInfo() << "Received" << count << "dropped item(s) into" << directory;
-            m_Tray.showMessage("BoxoLight", QString("Получено файлов: %1. Папка: %2").arg(count).arg(directory));
+            m_Tray.showMessage("BoxoLight", QString(Tr("Files received: %1. Folder: %2")).arg(count).arg(directory));
         });
         m_ClipTimer.stop();
     }
@@ -594,7 +596,7 @@ private:
 
         if (guest.trusted) {
             // The only sign of a trusted device coming in
-            m_Tray.showMessage("BoxoLight", QString("Подключается доверенное устройство: %1").arg(name));
+            m_Tray.showMessage("BoxoLight", QString(Tr("A trusted device is connecting: %1")).arg(name));
         }
 
         QJsonObject message;
@@ -641,7 +643,7 @@ private:
             guest.created = QDateTime::currentMSecsSinceEpoch();
             guest.nonce = HostSecurity::randomDigits(24).toLatin1();
             if (guest.name.isEmpty()) {
-                guest.name = "Устройство";
+                guest.name = Tr("Device");
             }
 
             if (HostConfig::addressMuted(address)) {
@@ -1005,7 +1007,7 @@ private:
         m_SessionUp = true;
         m_SessionInfo = QJsonObject();
         m_SessionInfo["fingerprint"] = fingerprint;
-        m_SessionInfo["name"] = device["name"].toString("Устройство");
+        m_SessionInfo["name"] = device["name"].toString(Tr("Device"));
         m_SessionInfo["user"] = device["user"].toString();
         m_SessionInfo["address"] = HostConfig::plainAddress(address);
         m_SessionInfo["trusted"] = device["trusted"].toBool();
@@ -1260,6 +1262,19 @@ private:
                     socket->write("ok\n");
                     socket->flush();
                 }
+                else if (command == "language") {
+                    // The language was changed in the settings: the menu of
+                    // the tray icon is written anew
+                    QSettings().sync();
+                    if (BoxoLang::apply() && m_Tray.isShown()) {
+                        m_Tray.hide();
+                        m_TrayAttempts = 0;
+                        showTray();
+                        updateTrayLabel();
+                    }
+                    socket->write("ok\n");
+                    socket->flush();
+                }
                 else if (command == "revoke") {
                     revokeAll();
                     socket->write("ok\n");
@@ -1377,6 +1392,7 @@ static int runPrompt(int argc, char* argv[])
 
     QGuiApplication app(argumentCount, arguments.data());
     app.setWindowIcon(QIcon(":/res/boxolith.png"));
+    BoxoLang::apply();
 
     PromptBridge bridge;
     QQmlApplicationEngine engine;
@@ -1468,6 +1484,7 @@ int HostAgent::run(int argc, char* argv[])
     }
 
     qInfo() << "BoxoLight host agent started, platform" << QGuiApplication::platformName();
+    BoxoLang::apply();
 
 #ifdef Q_OS_UNIX
     QSocketNotifier* signalNotifier = nullptr;

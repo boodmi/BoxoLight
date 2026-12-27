@@ -444,10 +444,10 @@ void QuickConnect::onComputerAddCompleted(QVariant success, QVariant detectedPor
         return;
     }
 
-    QString text = tr("Не удалось подключиться к %1.").arg(m_Address) + "\n" +
-                   tr("Проверьте адрес и убедитесь, что на том компьютере в BoxoLight включён «Этот компьютер».");
+    QString text = tr("Could not connect to %1.").arg(m_Address) + "\n" +
+                   tr("Check the address and make sure that This computer is turned on in BoxoLight on the other computer.");
     if (detectedPortBlocking.toBool()) {
-        text += "\n" + tr("Похоже, ваша сеть блокирует нужные порты.");
+        text += "\n" + tr("It looks like your network blocks the ports that are needed.");
     }
     fail(text);
 }
@@ -536,7 +536,7 @@ void QuickConnect::beginPairing()
     });
     connect(m_Auth, &AuthClient::wrong, this, [this](QString kind) {
         if (m_State == Authorizing) {
-            m_AuthError = kind == "password" ? tr("Пароль не подошёл.") : tr("Код не подошёл.");
+            m_AuthError = kind == "password" ? tr("Wrong password.") : tr("Wrong code.");
             emit stateChanged();
         }
     });
@@ -566,25 +566,25 @@ void QuickConnect::beginPairing()
         }
         QString text;
         if (reason == "declined") {
-            text = tr("На том компьютере подключение отклонили.");
+            text = tr("The connection was declined on the other computer.");
         }
         else if (reason == "muted") {
-            text = tr("На том компьютере запрос отклонили. Новые запросы с этого адреса он пока не принимает — попробуйте позже.");
+            text = tr("The request was declined on the other computer. It does not accept new requests from this address for now — try again later.");
         }
         else if (reason == "timeout") {
-            text = tr("На том компьютере никто не ответил на запрос.");
+            text = tr("Nobody answered the request on the other computer.");
         }
         else if (reason == "busy") {
-            text = tr("Тот компьютер сейчас отвечает на другие запросы. Попробуйте через минуту.");
+            text = tr("The other computer is answering other requests right now. Try again in a minute.");
         }
         else if (reason == "attempts" || reason == "locked") {
-            text = tr("Слишком много неверных попыток. Попробуйте позже.");
+            text = tr("Too many wrong attempts. Try again later.");
         }
         else if (reason == "nomethod") {
-            text = tr("Для этого устройства на том компьютере выбран отдельный способ входа, но он не настроен.");
+            text = tr("The other computer wants a sign-in method of its own for this device, but it is not set up.");
         }
         else {
-            text = tr("Соединение с тем компьютером прервалось.");
+            text = tr("The connection to the other computer was lost.");
         }
         fail(text);
     });
@@ -650,7 +650,7 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
     bool silent = m_SilentPairing;
     dropAuth();
     if (silent && !error.isEmpty()) {
-        fail(tr("Тот компьютер разрешил подключение, но открыть его не удалось. Попробуйте ещё раз."));
+        fail(tr("The other computer allowed the connection, but it could not be opened. Try again."));
         return;
     }
 
@@ -658,9 +658,9 @@ void QuickConnect::onPairingCompleted(QSharedPointer<NvComputer> computer, QStri
         if (rejectedImmediately) {
             // Sunshine answers like this while a request from an earlier attempt
             // (for example from before the app was closed) is still waiting for its PIN.
-            error = tr("Тот компьютер отклонил запрос на подключение.") + "\n" +
-                    tr("Возможно, там нажали «Отклонить» — тогда запросы с этого адреса не принимаются 10 минут. "
-                       "Иначе просто попробуйте ещё раз.");
+            error = tr("The other computer declined the connection request.") + "\n" +
+                    tr("Perhaps Decline was pressed there — then requests from this address are not accepted for 10 minutes. "
+                       "Otherwise just try again.");
         }
         fail(error);
         return;
@@ -681,7 +681,7 @@ void QuickConnect::beginLaunch()
         m_Computer.reset();
         m_Manager->flushHosts();
         if (!BoxoShell::startSession(address)) {
-            fail(tr("Не удалось открыть окно подключения."));
+            fail(tr("Could not open the connection window."));
             return;
         }
         // Until that window tells it is there (sessionAppeared)
@@ -775,14 +775,14 @@ void QuickConnect::onTimeout()
     if (m_State == Connecting) {
         // The seeker already stopped polling when it timed out
         stopSeeking();
-        m_ErrorText = tr("Компьютер %1 не отвечает.").arg(m_Address) + "\n" +
-                      tr("Проверьте адрес и убедитесь, что на том компьютере в BoxoLight включён «Этот компьютер».");
+        m_ErrorText = tr("Computer %1 does not answer.").arg(m_Address) + "\n" +
+                      tr("Check the address and make sure that This computer is turned on in BoxoLight on the other computer.");
         setState(Failed);
     }
     else if (m_State == Starting && m_HandedOver) {
         cancel();
     }
     else if (m_State == Starting) {
-        fail(tr("Не удалось получить список приложений с %1.").arg(m_HostName));
+        fail(tr("Could not get the list of applications from %1.").arg(m_HostName));
     }
 }

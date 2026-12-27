@@ -1,4 +1,5 @@
 #include "clipsync.h"
+#include "backend/boxolang.h"
 
 #include <QBuffer>
 #include <QClipboard>
@@ -1551,12 +1552,12 @@ bool ClipLink::transfer(QString& text, double& fraction)
 {
     QMutexLocker lock(&m_Fetch.mutex);
     if (m_Fetch.status == ClipFetchState::Running || m_Fetch.dropActive) {
-        text = "Получение файлов";
+        text = Tr("Receiving files");
         fraction = m_Fetch.bytesTotal > 0 ? qMin(1.0, (double)m_Fetch.bytesDone / m_Fetch.bytesTotal) : -1;
         return true;
     }
     if (m_Fetch.sendActive) {
-        text = "Отправка файлов";
+        text = Tr("Sending files");
         fraction = m_Fetch.sendTotal > 0 ? qMin(1.0, (double)m_Fetch.sendDone / m_Fetch.sendTotal) : -1;
         return true;
     }

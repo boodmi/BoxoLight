@@ -8,6 +8,7 @@
 #include "host/boxoupdater.h"
 #include "host/clipsync.h"
 #include "backend/identitymanager.h"
+#include "backend/boxolang.h"
 #include <QFile>
 #include <QStyleHints>
 #include <QQmlApplicationEngine>
@@ -1173,13 +1174,22 @@ int main(int argc, char *argv[])
                         SDL_FreeSurface(surface);
                     }
                 };
-                put(Overlay::OverlayDebug,
-                    "Видео: 1920x1080, 59.94 кадр/с, HEVC\nСкорость потока: 18.4 Мбит/с (пик за 10 с: 23.1)\n"
-                    "Кадров из сети: 59.94 в секунду\nДекодируется: 59.94 в секунду\nВыводится на экран: 59.94 в секунду\n"
-                    "Задержка на том компьютере: 4.2 мс (от 2.1 до 9.8)\nПотеряно в сети: 0.00%\n"
-                    "Пропущено из-за неровной сети: 0.12%\nЗадержка сети: 12 мс (разброс 3 мс)\n"
-                    "Декодирование кадра: 1.85 мс\nКадр ждёт в очереди: 0.40 мс\nВывод кадра (с ожиданием монитора): 6.10 мс\n", false);
-                put(Overlay::OverlayStatusUpdate, "Медленное соединение\nВыберите качество пониже в настройках", true);
+                QString stats =
+                        Tr("Video: %1x%2, %3 FPS, %4").arg(1920).arg(1080).arg("59.94", "HEVC") + "\n" +
+                        Tr("Stream bitrate: %1 Mbps (peak in %2 s: %3)").arg("18.4").arg(10).arg("23.1") + "\n" +
+                        Tr("Frames from the network: %1 per second").arg("59.94") + "\n" +
+                        Tr("Decoded: %1 per second").arg("59.94") + "\n" +
+                        Tr("Shown on screen: %1 per second").arg("59.94") + "\n" +
+                        Tr("Delay on the other computer: %1 ms (from %2 to %3)").arg("4.2", "2.1", "9.8") + "\n" +
+                        Tr("Lost in the network: %1%").arg("0.00") + "\n" +
+                        Tr("Skipped because of an uneven network: %1%").arg("0.12") + "\n" +
+                        Tr("Network delay: %1 ms (variance %2 ms)").arg(12).arg(3) + "\n" +
+                        Tr("Decoding a frame: %1 ms").arg("1.85") + "\n" +
+                        Tr("A frame waits in the queue: %1 ms").arg("0.40") + "\n" +
+                        Tr("Showing a frame (with the wait for the monitor): %1 ms").arg("6.10") + "\n";
+                put(Overlay::OverlayDebug, stats.toUtf8().constData(), false);
+                put(Overlay::OverlayStatusUpdate,
+                    Tr("Slow connection\nChoose a lower quality in the settings").toUtf8().constData(), true);
             }
             desk.save(overlayShot);
             return 0;
@@ -1252,6 +1262,14 @@ int main(int argc, char *argv[])
                                       IdentityManager::get()->getPrivateKey(),
                                       certFile.readAll());
             }
+        }
+
+        // Test hook: the language is changed while the window is open
+        QString languageSwitch = qEnvironmentVariable("BOXOLIGHT_LANGUAGE_SWITCH");
+        if (!languageSwitch.isEmpty()) {
+            QTimer::singleShot(2500, &app, [&engine, languageSwitch]() {
+                StreamingPreferences::get(&engine)->setUiLanguage(languageSwitch);
+            });
         }
 
         // Test hook: save a picture of the window and exit. Lets the UI be

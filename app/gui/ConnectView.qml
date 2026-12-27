@@ -11,7 +11,7 @@ import BoxoUpdater 1.0
 // New connection on top, favorite and recent hosts below.
 Item {
     id: connectView
-    objectName: "Подключение"
+    objectName: qsTr("Connection")
 
     // The host types the number of the engine's pairing in by itself after it
     // let us in, so that pairing is nothing but a moment of waiting
@@ -199,13 +199,13 @@ Item {
                         text: {
                             switch (updater.state) {
                             case BoxoUpdater.Downloading:
-                                return "Загрузка обновления… " + Math.round(updater.progress * 100) + "%"
+                                return qsTr("Downloading the update… %1%").arg(Math.round(updater.progress * 100))
                             case BoxoUpdater.Installing:
-                                return "Установка обновления…"
+                                return qsTr("Installing the update…")
                             case BoxoUpdater.Failed:
-                                return "Обновление не установлено"
+                                return qsTr("The update is not installed")
                             default:
-                                return "Доступна новая версия: " + updater.latestVersion
+                                return qsTr("A new version is available: %1").arg(updater.latestVersion)
                             }
                         }
                     }
@@ -220,13 +220,13 @@ Item {
                         text: {
                             switch (updater.state) {
                             case BoxoUpdater.Downloading:
-                                return "BoxoLight перезапустится сам."
+                                return qsTr("BoxoLight restarts by itself.")
                             case BoxoUpdater.Installing:
-                                return "Система может спросить пароль администратора. BoxoLight перезапустится сам."
+                                return qsTr("The system may ask for the administrator password. BoxoLight restarts by itself.")
                             case BoxoUpdater.Failed:
                                 return updater.errorText
                             default:
-                                return "У вас " + updater.currentVersion + ". Обновление скачается и установится само."
+                                return qsTr("You have %1. The update downloads and installs itself.").arg(updater.currentVersion)
                             }
                         }
                     }
@@ -235,7 +235,7 @@ Item {
                 BoxoButton {
                     implicitHeight: 40
                     visible: updater.state === BoxoUpdater.Available || updater.state === BoxoUpdater.Failed
-                    text: updater.state === BoxoUpdater.Failed ? "Повторить" : "Обновить"
+                    text: updater.state === BoxoUpdater.Failed ? qsTr("Try again") : qsTr("Update")
                     onClicked: updater.install()
                 }
             }
@@ -276,7 +276,7 @@ Item {
                 spacing: 6
 
                 Label {
-                    text: connectView.sessionMode ? "Подключение" : "Подключиться к компьютеру"
+                    text: connectView.sessionMode ? qsTr("Connection") : qsTr("Connect to a computer")
                     font.pointSize: 19
                     font.bold: true
                 }
@@ -288,7 +288,7 @@ Item {
                     opacity: 0.6
                     font.pointSize: 10
                     visible: !connectView.sessionMode
-                    text: "Введите адрес, который показан в BoxoLight на том компьютере — в разделе «Этот компьютер»."
+                    text: qsTr("Type the address shown in BoxoLight on the other computer — in the section This computer.")
                 }
 
                 RowLayout {
@@ -325,7 +325,7 @@ Item {
                             anchors.leftMargin: 18
                             verticalAlignment: Text.AlignVCenter
                             visible: addressField.text.length === 0
-                            text: "IP-адрес, например 192.168.1.20"
+                            text: qsTr("IP address, for example 192.168.1.20")
                             font: addressField.font
                             color: "#5E7388"
                             elide: Text.ElideRight
@@ -341,7 +341,7 @@ Item {
                         font.pointSize: 12
                         visible: quickConnect.state !== QuickConnect.Connecting
                         enabled: !connectView.busy && !connectView.pairing && addressField.text.trim().length > 0
-                        text: connectView.sessionMode ? "Повторить" : "Подключиться"
+                        text: connectView.sessionMode ? qsTr("Try again") : qsTr("Connect")
                         onClicked: connectView.startConnection()
                     }
 
@@ -351,7 +351,7 @@ Item {
                         font.pointSize: 12
                         primary: false
                         visible: quickConnect.state === QuickConnect.Connecting
-                        text: "Отмена"
+                        text: qsTr("Cancel")
                         onClicked: quickConnect.cancel()
                     }
                 }
@@ -381,17 +381,17 @@ Item {
                         text: {
                             switch (quickConnect.state) {
                             case QuickConnect.Connecting:
-                                return "Подключение к " + quickConnect.hostName + "…"
+                                return qsTr("Connecting to %1…").arg(quickConnect.hostName)
                             case QuickConnect.Starting:
-                                return "Запуск рабочего стола…"
+                                return qsTr("Starting the desktop…")
                             case QuickConnect.Pairing:
                                 return quickConnect.silentPairing
-                                        ? "Подключение разрешено, открываем рабочий стол…"
-                                        : "Ожидание подтверждения на компьютере «" + quickConnect.hostName + "»…"
+                                        ? qsTr("The connection is allowed, opening the desktop…")
+                                        : qsTr("Waiting for confirmation on the computer “%1”…").arg(quickConnect.hostName)
                             case QuickConnect.Authorizing:
                                 return quickConnect.authWait
-                                        ? "Ожидание ответа на компьютере «" + quickConnect.hostName + "»…"
-                                        : "Компьютер «" + quickConnect.hostName + "» просит подтвердить вход"
+                                        ? qsTr("Waiting for an answer on the computer “%1”…").arg(quickConnect.hostName)
+                                        : qsTr("The computer “%1” asks to confirm the sign-in").arg(quickConnect.hostName)
                             case QuickConnect.Failed:
                                 return quickConnect.errorText
                             default:
@@ -470,7 +470,7 @@ Item {
                     wrapMode: Text.Wrap
                     font.pointSize: 13
                     font.bold: true
-                    text: quickConnect.authWait ? "Ждём подтверждения" : "Подтвердите вход"
+                    text: quickConnect.authWait ? qsTr("Waiting for confirmation") : qsTr("Confirm the sign-in")
                 }
 
                 Label {
@@ -480,15 +480,14 @@ Item {
                     opacity: 0.7
                     font.pointSize: 10
                     text: {
-                        var host = "«" + quickConnect.hostName + "»"
+                        var host = quickConnect.hostName
                         if (!quickConnect.authWait) {
-                            return "Компьютер " + host + " пускает это устройство только после проверки."
+                            return qsTr("The computer “%1” lets this device in only after a check.").arg(host)
                         }
                         if (authCard.kinds.indexOf("code") >= 0) {
-                            return "На компьютере " + host + " появилось окошко с запросом. Там могут нажать «Подтвердить» — " +
-                                   "или сообщить вам код из этого окошка, чтобы вы ввели его здесь."
+                            return qsTr("A request window has appeared on the computer “%1”. They can press Confirm there — or tell you the code from that window, for you to type it here.").arg(host)
                         }
-                        return "На компьютере " + host + " появилось окошко с запросом. Как только там нажмут «Подтвердить», рабочий стол откроется."
+                        return qsTr("A request window has appeared on the computer “%1”. As soon as Confirm is pressed there, the desktop opens.").arg(host)
                     }
                 }
 
@@ -503,8 +502,8 @@ Item {
                         model: authCard.kinds
 
                         TabChip {
-                            text: modelData === "code" ? "Код с экрана"
-                                : modelData === "password" ? "Пароль" : "Код из приложения"
+                            text: modelData === "code" ? qsTr("Code from the screen")
+                                : modelData === "password" ? qsTr("Password") : qsTr("Code from the app")
                             selected: authCard.kind === modelData
                             onClicked: authCard.kind = modelData
                         }
@@ -549,13 +548,13 @@ Item {
                         id: passwordInput
                         Layout.preferredWidth: 280
                         echoMode: TextInput.Password
-                        placeholderText: "Пароль того компьютера"
+                        placeholderText: qsTr("Password of the other computer")
                         selectByMouse: true
                         onAccepted: quickConnect.submitAuth("password", text)
                     }
 
                     BoxoButton {
-                        text: "Войти"
+                        text: qsTr("Sign in")
                         enabled: passwordInput.text.length > 0
                         onClicked: quickConnect.submitAuth("password", passwordInput.text)
                     }
@@ -574,10 +573,10 @@ Item {
                             return quickConnect.authError
                         }
                         if (authCard.kind === "totp") {
-                            return "Шесть цифр из приложения-аутентификатора, привязанного к тому компьютеру."
+                            return qsTr("Six digits from the authenticator app linked to the other computer.")
                         }
                         if (authCard.kind === "code") {
-                            return "Код каждый раз новый и действует две минуты."
+                            return qsTr("The code is new every time and works for two minutes.")
                         }
                         return ""
                     }
@@ -587,7 +586,7 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 6
                     primary: false
-                    text: "Отмена"
+                    text: qsTr("Cancel")
                     onClicked: quickConnect.cancel()
                 }
             }
@@ -611,7 +610,7 @@ Item {
                     wrapMode: Text.Wrap
                     font.pointSize: 13
                     font.bold: true
-                    text: "Код подключения"
+                    text: qsTr("Connection code")
                 }
 
                 Row {
@@ -648,8 +647,7 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.7
                     font.pointSize: 10
-                    text: "На компьютере «" + quickConnect.hostName + "» стоит старая версия BoxoLight или другая программа. " +
-                          "Введите этот код там, в запросе на подключение, — рабочий стол откроется сразу."
+                    text: qsTr("The computer “%1” has an old version of BoxoLight or another program. Type this code there, in the connection request — the desktop opens right away.").arg(quickConnect.hostName)
                 }
 
                 RowLayout {
@@ -659,7 +657,7 @@ Item {
 
                     BoxoButton {
                         primary: false
-                        text: "Отмена"
+                        text: qsTr("Cancel")
                         onClicked: quickConnect.cancel()
                     }
                 }
@@ -682,7 +680,7 @@ Item {
             property int currentIndex: 1
 
             Repeater {
-                model: ["Избранное", "Недавние"]
+                model: [qsTr("Favorites"), qsTr("Recent")]
 
                 AbstractButton {
                     id: tab
@@ -727,8 +725,8 @@ Item {
                 opacity: 0.45
                 font.pointSize: 11
                 text: hostTabs.currentIndex === 0 ?
-                          "Здесь будут компьютеры, отмеченные звёздочкой на вкладке «Недавние»." :
-                          "Здесь появятся компьютеры, к которым вы подключались."
+                          qsTr("Computers marked with a star on the Recent tab will be here.") :
+                          qsTr("Computers you have connected to will appear here.")
             }
 
             GridView {
@@ -834,7 +832,7 @@ Item {
                                     elide: Text.ElideRight
                                     opacity: 0.55
                                     font.pointSize: 10
-                                    text: modelData.address + (modelData.online === 2 ? " · не в сети" : "")
+                                    text: modelData.online === 2 ? qsTr("%1 · offline").arg(modelData.address) : modelData.address
                                 }
                             }
                         }
@@ -853,7 +851,7 @@ Item {
 
                             ToolTip.delay: 800
                             ToolTip.visible: hovered
-                            ToolTip.text: modelData.favorite ? "Убрать из избранного" : "В избранное"
+                            ToolTip.text: modelData.favorite ? qsTr("Remove from favorites") : qsTr("Add to favorites")
 
                             onClicked: quickConnect.setFavorite(modelData.address, !modelData.favorite)
                         }
@@ -862,25 +860,25 @@ Item {
                             id: tileMenu
 
                             MenuItem {
-                                text: "Подключиться"
+                                text: qsTr("Connect")
                                 onTriggered: connectView.startConnection(modelData.address)
                             }
                             MenuItem {
-                                text: modelData.favorite ? "Убрать из избранного" : "В избранное"
+                                text: modelData.favorite ? qsTr("Remove from favorites") : qsTr("Add to favorites")
                                 onTriggered: quickConnect.setFavorite(modelData.address, !modelData.favorite)
                             }
                             MenuItem {
-                                text: "Переименовать"
+                                text: qsTr("Rename")
                                 onTriggered: {
                                     var address = modelData.address
-                                    renameDialog.ask("Название компьютера",
-                                                     "Адрес: " + address + ". Пустое поле вернёт имя, которым компьютер называет себя сам.",
+                                    renameDialog.ask(qsTr("Name of the computer"),
+                                                     qsTr("Address: %1. An empty field brings back the name the computer gives itself.").arg(address),
                                                      modelData.alias,
                                                      function(text) { quickConnect.renameHost(address, text) })
                                 }
                             }
                             MenuItem {
-                                text: "Убрать из списка"
+                                text: qsTr("Remove from the list")
                                 onTriggered: quickConnect.removeHost(modelData.address)
                             }
                         }

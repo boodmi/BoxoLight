@@ -2,6 +2,7 @@
 #include <Limelight.h>
 #include "utils.h"
 #include "streaming/session.h"
+#include "backend/boxolang.h"
 
 #include <QMap>
 
@@ -803,12 +804,10 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
 
 void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, int length)
 {
-    int offset = 0;
     const char* codecString;
-    int ret;
 
     // Start with an empty string
-    output[offset] = 0;
+    output[0] = 0;
 
     switch (m_VideoFormat)
     {
@@ -878,101 +877,59 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         break;
     }
 
+    // The lines are "label: value", this is how the panel lays them out.
+    // Numbers are put in with %1: a translation cannot break the formatting.
+    auto number = [](double value, int digits) {
+        return QString::number(value, 'f', digits);
+    };
+
+    QString text;
+
     if (stats.receivedFps > 0) {
         if (m_VideoDecoderCtx != nullptr) {
+            text += Tr("Video: %1x%2, %3 FPS, %4")
+                    .arg(m_VideoDecoderCtx->width)
+                    .arg(m_VideoDecoderCtx->height)
+                    .arg(number(stats.totalFps, 2), QString(codecString)) + "\n";
 #ifdef DISPLAY_BITRATE
-            double avgVideoMbps = m_BwTracker.GetAverageMbps();
-            double peakVideoMbps = m_BwTracker.GetPeakMbps();
+            text += Tr("Stream bitrate: %1 Mbps (peak in %2 s: %3)")
+                    .arg(number(m_BwTracker.GetAverageMbps(), 1))
+                    .arg(m_BwTracker.GetWindowSeconds())
+                    .arg(number(m_BwTracker.GetPeakMbps(), 1)) + "\n";
 #endif
-
-            ret = snprintf(&output[offset],
-                           length - offset,
-                           "Видео: %dx%d, %.2f кадр/с, %s\n"
-#ifdef DISPLAY_BITRATE
-                           "Скорость потока: %.1f Мбит/с (пик за %u с: %.1f)\n"
-#endif
-                           ,
-                           m_VideoDecoderCtx->width,
-                           m_VideoDecoderCtx->height,
-                           stats.totalFps,
-                           codecString
-#ifdef DISPLAY_BITRATE
-                           ,
-                           avgVideoMbps,
-                           m_BwTracker.GetWindowSeconds(),
-                           peakVideoMbps
-#endif
-                           );
-            if (ret < 0 || ret >= length - offset) {
-                SDL_assert(false);
-                return;
-            }
-
-            offset += ret;
         }
 
-        ret = snprintf(&output[offset],
-                       length - offset,
-                       "Кадров из сети: %.2f в секунду\n"
-                       "Декодируется: %.2f в секунду\n"
-                       "Выводится на экран: %.2f в секунду\n",
-                       stats.receivedFps,
-                       stats.decodedFps,
-                       stats.renderedFps);
-        if (ret < 0 || ret >= length - offset) {
-            SDL_assert(false);
-            return;
-        }
-
-        offset += ret;
+        text += Tr("Frames from the network: %1 per second").arg(number(stats.receivedFps, 2)) + "\n";
+        text += Tr("Decoded: %1 per second").arg(number(stats.decodedFps, 2)) + "\n";
+        text += Tr("Shown on screen: %1 per second").arg(number(stats.renderedFps, 2)) + "\n";
     }
 
     if (stats.framesWithHostProcessingLatency > 0) {
-        ret = snprintf(&output[offset],
-                       length - offset,
-                       "Задержка на том компьютере: %.1f мс (от %.1f до %.1f)\n",
-                       (float)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency,
-                       (float)stats.minHostProcessingLatency / 10,
-                       (float)stats.maxHostProcessingLatency / 10);
-        if (ret < 0 || ret >= length - offset) {
-            SDL_assert(false);
-            return;
-        }
-
-        offset += ret;
+        text += Tr("Delay on the other computer: %1 ms (from %2 to %3)")
+                .arg(number((float)stats.totalHostProcessingLatency / 10 / stats.framesWithHostProcessingLatency, 1),
+                     number((float)stats.minHostProcessingLatency / 10, 1),
+                     number((float)stats.maxHostProcessingLatency / 10, 1)) + "\n";
     }
 
     if (stats.renderedFrames != 0) {
-        char rttString[96];
-
-        if (stats.lastRtt != 0) {
-            snprintf(rttString, sizeof(rttString), "%u мс (разброс %u мс)", stats.lastRtt, stats.lastRttVariance);
-        }
-        else {
-            snprintf(rttString, sizeof(rttString), "нет данных");
-        }
-
-        ret = snprintf(&output[offset],
-                       length - offset,
-                       "Потеряно в сети: %.2f%%\n"
-                       "Пропущено из-за неровной сети: %.2f%%\n"
-                       "Задержка сети: %s\n"
-                       "Декодирование кадра: %.2f мс\n"
-                       "Кадр ждёт в очереди: %.2f мс\n"
-                       "Вывод кадра (с ожиданием монитора): %.2f мс\n",
-                       (float)stats.networkDroppedFrames / stats.totalFrames * 100,
-                       (float)stats.pacerDroppedFrames / stats.decodedFrames * 100,
-                       rttString,
-                       (double)(stats.totalDecodeTimeUs / 1000.0) / stats.decodedFrames,
-                       (double)(stats.totalPacerTimeUs / 1000.0) / stats.renderedFrames,
-                       (double)(stats.totalRenderTimeUs / 1000.0) / stats.renderedFrames);
-        if (ret < 0 || ret >= length - offset) {
-            SDL_assert(false);
-            return;
-        }
-
-        offset += ret;
+        text += Tr("Lost in the network: %1%").arg(number((float)stats.networkDroppedFrames / stats.totalFrames * 100, 2)) + "\n";
+        text += Tr("Skipped because of an uneven network: %1%").arg(number((float)stats.pacerDroppedFrames / stats.decodedFrames * 100, 2)) + "\n";
+        text += (stats.lastRtt != 0 ?
+                     Tr("Network delay: %1 ms (variance %2 ms)").arg(stats.lastRtt).arg(stats.lastRttVariance) :
+                     Tr("Network delay: no data")) + "\n";
+        text += Tr("Decoding a frame: %1 ms").arg(number((double)(stats.totalDecodeTimeUs / 1000.0) / stats.decodedFrames, 2)) + "\n";
+        text += Tr("A frame waits in the queue: %1 ms").arg(number((double)(stats.totalPacerTimeUs / 1000.0) / stats.renderedFrames, 2)) + "\n";
+        text += Tr("Showing a frame (with the wait for the monitor): %1 ms").arg(number((double)(stats.totalRenderTimeUs / 1000.0) / stats.renderedFrames, 2)) + "\n";
     }
+
+    // What doesn't fit is cut at a whole character
+    QByteArray utf8 = text.toUtf8();
+    int size = qMin((int)utf8.size(), length - 1);
+    while (size > 0 && size < utf8.size() && (utf8[size] & 0xC0) == 0x80) {
+        size--;
+    }
+    memcpy(output, utf8.constData(), size);
+    output[size] = 0;
 }
 
 void FFmpegVideoDecoder::logVideoStats(VIDEO_STATS& stats, const char* title)

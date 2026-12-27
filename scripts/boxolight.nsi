@@ -14,7 +14,6 @@ RequestExecutionLevel admin
 Name "${APPNAME}"
 OutFile "${OUTFILE}"
 InstallDir "$PROGRAMFILES64\${APPNAME}"
-InstallDirRegKey HKLM "Software\Boxolith\${APPNAME}" "InstallDir"
 BrandingText "${APPNAME} ${VERSION}"
 
 VIProductVersion "${VIVERSION}"
@@ -38,8 +37,9 @@ VIAddVersionKey "LegalCopyright" "GPLv3"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "Russian"
+; The first one is used when the system speaks neither
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Russian"
 
 ; Stops what may be running from this folder so its files can be replaced
 !macro StopRunning
@@ -60,6 +60,16 @@ Function .onInit
         Abort
     ${EndIf}
     SetRegView 64
+
+    ; An installed copy is updated where it is. The folder is remembered in
+    ; the 64-bit part of the registry, which InstallDirRegKey cannot read - so
+    ; it is read here. A folder given on the command line (/D=) wins: this is
+    ; how BoxoLight updates itself.
+    StrCmp $INSTDIR "$PROGRAMFILES64\${APPNAME}" 0 folder_known
+        ReadRegStr $0 HKLM "Software\Boxolith\${APPNAME}" "InstallDir"
+        StrCmp $0 "" folder_known
+        StrCpy $INSTDIR $0
+    folder_known:
 FunctionEnd
 
 ; An update runs silently (BoxoLight starts "Setup.exe /S" itself) and has no

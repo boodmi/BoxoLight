@@ -1,4 +1,5 @@
 #include "boxoshell.h"
+#include "backend/boxolang.h"
 #include "boxotray.h"
 
 #include <QEvent>
@@ -124,9 +125,9 @@ bool BoxoShell::trayAvailable() const
 void BoxoShell::hideToTray()
 {
     QVector<BoxoTray::Item> items;
-    items.append({ "Открыть BoxoLight", [this]() { emit showRequested(QString()); } });
+    items.append({ Tr("Open BoxoLight"), [this]() { emit showRequested(QString()); } });
     items.append({ QString(), nullptr });
-    items.append({ "Выход", [this]() { emit quitRequested(); } });
+    items.append({ Tr("Quit"), [this]() { emit quitRequested(); } });
     m_Tray->show("BoxoLight", items);
 }
 

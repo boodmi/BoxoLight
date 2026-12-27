@@ -82,14 +82,14 @@ NavigableDialog {
 
             BoxoButton {
                 Layout.fillWidth: true
-                text: "Сохранить"
+                text: qsTr("Save")
                 onClicked: dialog.finish()
             }
 
             BoxoButton {
                 Layout.fillWidth: true
                 primary: false
-                text: "Отмена"
+                text: qsTr("Cancel")
                 onClicked: dialog.close()
             }
         }

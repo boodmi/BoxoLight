@@ -1,5 +1,6 @@
 #include "session.h"
 #include "settings/streamingpreferences.h"
+#include "backend/boxolang.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
 #include "streaming/boxobubble.h"
@@ -209,8 +210,9 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
     {
     case CONN_STATUS_POOR:
         s_ActiveSession->m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate,
-                                                            s_ActiveSession->m_StreamConfig.bitrate > 5000 ?
-                                                                "Медленное соединение\nВыберите качество пониже в настройках" : "Плохое соединение с компьютером");
+                                                            (s_ActiveSession->m_StreamConfig.bitrate > 5000 ?
+                                                                 Tr("Slow connection\nChoose a lower quality in the settings") :
+                                                                 Tr("Poor connection to the computer")).toUtf8().constData());
         s_ActiveSession->m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
         break;
     case CONN_STATUS_OKAY:
@@ -1012,7 +1014,7 @@ void Session::emitLaunchWarning(QString text)
 bool Session::validateLaunch(SDL_Window* testWindow)
 {
     if (!m_Computer->isSupportedServerVersion) {
-        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(m_Computer->name));
+        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of BoxoLight. You must update BoxoLight to stream from %1.").arg(m_Computer->name));
         return false;
     }
 
@@ -1241,7 +1243,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
     // Check for unmapped gamepads
     if (!SdlInputHandler::getUnmappedGamepads().isEmpty()) {
-        emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this."));
+        emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Visit the BoxoLight help to resolve this."));
     }
 
     // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
@@ -1644,7 +1646,7 @@ void Session::notifyMouseEmulationMode(bool enabled)
 
     // We re-use the status update overlay for mouse mode notification
     if (m_MouseEmulationRefCount > 0) {
-        m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Геймпад управляет мышью\nЧтобы выключить, удерживайте Start");
+        m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, Tr("The gamepad controls the mouse\nHold Start to turn it off").toUtf8().constData());
         m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
     }
     else {
@@ -2131,8 +2133,8 @@ void Session::exec()
         // A paste of remote files blocks this thread until they are here
         clip->tick = [bubblePtr]() { bubblePtr->tick(); };
         QObject::connect(clip.get(), &ClipLink::dropSent, clip.get(), [bubblePtr](bool ok) {
-            bubblePtr->showToast(ok ? QString("Файлы отправлены: папка «Загрузки/BoxoLight» на удалённом компьютере") :
-                                      QString("Не удалось отправить файлы"), 5000);
+            bubblePtr->showToast(ok ? QString(Tr("Files sent: the folder Downloads/BoxoLight on the remote computer")) :
+                                      QString(Tr("Could not send the files")), 5000);
         });
     }
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
@@ -2505,10 +2507,10 @@ void Session::exec()
             if (!droppedFiles.isEmpty()) {
                 if (clip && clip->isUp()) {
                     clip->sendDrop(droppedFiles);
-                    bubble->showToast(QString("Отправка файлов…"), 3000);
+                    bubble->showToast(QString(Tr("Sending files…")), 3000);
                 }
                 else {
-                    bubble->showToast(QString("Файлы не отправлены: на том компьютере нет BoxoLight или общий буфер выключен"), 6000);
+                    bubble->showToast(QString(Tr("Files not sent: the other computer has no BoxoLight or the shared clipboard is off")), 6000);
                 }
                 droppedFiles.clear();
             }

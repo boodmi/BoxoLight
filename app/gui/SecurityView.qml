@@ -27,15 +27,15 @@ Item {
             parts.push(device.address)
         }
         if (device.seen) {
-            parts.push("был " + device.seen)
+            parts.push(qsTr("seen %1").arg(device.seen))
         }
         return parts.join(" · ")
     }
 
     function failed() {
         notice.text = hostManager.sessionActive
-                ? "Пока к компьютеру подключены, менять это нельзя."
-                : "Не получилось сохранить. Попробуйте ещё раз."
+                ? qsTr("This cannot be changed while somebody is connected to the computer.")
+                : qsTr("Could not save. Try again.")
         noticeTimer.restart()
     }
 
@@ -57,10 +57,10 @@ Item {
                 passwordDialog.ask("")
             }
             else if (what === "none") {
-                noneDialog.ask({ name: "Ноутбук", fingerprint: "" })
+                noneDialog.ask({ name: "Laptop", fingerprint: "" })
             }
             else if (what === "trust") {
-                trustDialog.ask({ name: "Ноутбук", fingerprint: "" })
+                trustDialog.ask({ name: "Laptop", fingerprint: "" })
             }
         }
     }
@@ -95,8 +95,8 @@ Item {
                 font.pointSize: 10
                 color: "#F2C94C"
                 text: security.locked
-                      ? "Сейчас к этому компьютеру подключены, и мышью может управлять другой человек. " +
-                        "Поэтому до конца сеанса здесь ничего нельзя изменить."
+                      ? qsTr("Somebody is connected to this computer right now, and another person may be moving the mouse. " +
+                        "So nothing can be changed here until the session ends.")
                       : notice.text
             }
         }
@@ -110,7 +110,7 @@ Item {
                 spacing: 8
 
                 Label {
-                    text: "Сейчас подключено"
+                    text: qsTr("Connected now")
                     font.pointSize: 13
                     font.bold: true
                 }
@@ -122,8 +122,8 @@ Item {
                     opacity: 0.6
                     font.pointSize: 10
                     text: hostManager.state === HostManager.Running
-                          ? "К этому компьютеру никто не подключён."
-                          : "Компьютер сейчас не принимает подключения."
+                          ? qsTr("Nobody is connected to this computer.")
+                          : qsTr("The computer does not accept connections right now.")
                 }
 
                 RowLayout {
@@ -148,7 +148,7 @@ Item {
                             font.pointSize: 11
                             font.bold: true
                             text: (hostManager.session.name || "") +
-                                  (hostManager.session.trusted ? "  · доверенное" : "")
+                                  (hostManager.session.trusted ? "  · " + qsTr("trusted") : "")
                         }
 
                         Label {
@@ -165,7 +165,7 @@ Item {
                                     parts.push(hostManager.session.address)
                                 }
                                 if (hostManager.session.since) {
-                                    parts.push("с " + hostManager.session.since)
+                                    parts.push(qsTr("since %1").arg(hostManager.session.since))
                                 }
                                 return parts.join(" · ")
                             }
@@ -177,7 +177,7 @@ Item {
                         danger: true
                         implicitHeight: 36
                         font.pointSize: 10
-                        text: "Отключить"
+                        text: qsTr("Disconnect", "someone else")
                         onClicked: hostManager.disconnectSession()
                     }
                 }
@@ -193,7 +193,7 @@ Item {
                 spacing: 10
 
                 Label {
-                    text: "Вход для всех устройств"
+                    text: qsTr("Sign-in for all devices")
                     font.pointSize: 13
                     font.bold: true
                 }
@@ -203,18 +203,18 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.6
                     font.pointSize: 10
-                    text: "При каждом подключении в углу экрана появляется окошко запроса: «Подтвердить», «Отклонить» и код, " +
-                          "который можно сообщить подключающемуся. Постоянный пароль и приложение-аутентификатор — " +
-                          "ещё два способа войти, когда у компьютера никого нет. Они действуют для всех устройств."
+                    text: qsTr("At every connection a request window appears in the corner of the screen: Confirm, Decline and a code " +
+                          "that can be told to the one who connects. A permanent password and an authenticator app are " +
+                          "two more ways to sign in when nobody is at the computer. They work for all devices.")
                 }
 
                 MethodRow {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
-                    title: "Постоянный пароль"
-                    stateText: hostManager.hasPassword ? "Задан" : "Не задан"
+                    title: qsTr("Permanent password")
+                    stateText: hostManager.hasPassword ? qsTr("Set") : qsTr("Not set")
                     on: hostManager.hasPassword
-                    setText: hostManager.hasPassword ? "Изменить" : "Задать"
+                    setText: hostManager.hasPassword ? qsTr("Change") : qsTr("Set up", "password")
                     onSetClicked: passwordDialog.ask("")
                     onClearClicked: {
                         if (!hostManager.clearPassword("")) {
@@ -225,10 +225,10 @@ Item {
 
                 MethodRow {
                     Layout.fillWidth: true
-                    title: "Приложение-аутентификатор (2FA)"
-                    stateText: hostManager.hasTotp ? "Подключено" : "Не подключено"
+                    title: qsTr("Authenticator app (2FA)")
+                    stateText: hostManager.hasTotp ? qsTr("Linked", "app") : qsTr("Not linked")
                     on: hostManager.hasTotp
-                    setText: hostManager.hasTotp ? "Перенастроить" : "Подключить"
+                    setText: hostManager.hasTotp ? qsTr("Set up again") : qsTr("Link")
                     onSetClicked: totpDialog.ask("")
                     onClearClicked: {
                         if (!hostManager.clearTotp("")) {
@@ -242,7 +242,7 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.45
                     font.pointSize: 9
-                    text: "Аппаратные ключи появятся в одной из следующих версий."
+                    text: qsTr("Hardware keys will come in one of the next versions.")
                 }
             }
         }
@@ -256,7 +256,7 @@ Item {
                 spacing: 10
 
                 Label {
-                    text: "Доверенные устройства"
+                    text: qsTr("Trusted devices")
                     font.pointSize: 13
                     font.bold: true
                 }
@@ -267,8 +267,8 @@ Item {
                     opacity: 0.6
                     font.pointSize: 10
                     text: hostManager.trustedDevices.length === 0
-                          ? "Пока никому. Доверенному устройству можно задать свой пароль или аутентификатор либо разрешить входить без запроса. Доверить можно устройство из списка ниже — после того как оно хотя бы раз подключилось."
-                          : "Окошко запроса появляется и для них. Для каждого можно задать свой пароль или аутентификатор — или разрешить входить без запроса."
+                          ? qsTr("None yet. A trusted device can be given a password or an authenticator of its own, or be let in without asking. You can trust a device from the list below — after it has connected at least once.")
+                          : qsTr("The request window appears for them too. Each can be given a password or an authenticator of its own — or be let in without asking.")
                 }
 
                 Repeater {
@@ -324,7 +324,7 @@ Item {
                                     implicitHeight: 34
                                     font.pointSize: 10
                                     enabled: !security.locked
-                                    text: "Больше не доверять"
+                                    text: qsTr("Stop trusting")
                                     onClicked: {
                                         if (!hostManager.setTrusted(deviceBox.device.fingerprint, false)) {
                                             security.failed()
@@ -339,9 +339,9 @@ Item {
 
                                 Repeater {
                                     model: [
-                                        { id: "general", text: "Как у всех и свой" },
-                                        { id: "own", text: "Только свой" },
-                                        { id: "none", text: "Впускать без запроса" }
+                                        { id: "general", text: qsTr("Common and its own") },
+                                        { id: "own", text: qsTr("Only its own") },
+                                        { id: "none", text: qsTr("Let in without asking") }
                                     ]
 
                                     TabChip {
@@ -372,16 +372,16 @@ Item {
                                 opacity: deviceBox.device.policy === "none" ? 1.0 : 0.6
                                 text: {
                                     if (deviceBox.device.policy === "none") {
-                                        return "Подключается сразу: ни пароля, ни кода, ни подтверждения. Окошко только сообщит об этом и предложит «Отключить»."
+                                        return qsTr("Connects right away: no password, no code, no confirmation. A window will only tell you about it and offer Disconnect.")
                                     }
                                     if (deviceBox.device.policy === "own") {
-                                        return ownSet ? "Кроме окошка запроса подойдёт только то, что задано ниже для этого устройства; общий пароль и код — нет."
-                                                      : "Свой способ не задан: войдёт только через окошко запроса."
+                                        return ownSet ? qsTr("Besides the request window, only what is set below for this device works; the common password and code do not.")
+                                                      : qsTr("No method of its own is set: it gets in only through the request window.")
                                     }
                                     if (generalSet || ownSet) {
-                                        return "Кроме окошка запроса подойдёт и общий пароль или код, и то, что задано для этого устройства."
+                                        return qsTr("Besides the request window, both the common password or code and what is set for this device work.")
                                     }
-                                    return "Ни общего, ни своего способа нет: войдёт только через окошко запроса."
+                                    return qsTr("There is neither a common method nor its own: it gets in only through the request window.")
                                 }
                             }
 
@@ -389,10 +389,10 @@ Item {
                                 Layout.fillWidth: true
                                 visible: deviceBox.device.policy !== "none"
                                 compact: true
-                                title: "Свой пароль"
-                                stateText: deviceBox.device.hasPassword ? "Задан" : "Нет"
+                                title: qsTr("Its own password")
+                                stateText: deviceBox.device.hasPassword ? qsTr("Set") : qsTr("None")
                                 on: deviceBox.device.hasPassword
-                                setText: deviceBox.device.hasPassword ? "Изменить" : "Задать"
+                                setText: deviceBox.device.hasPassword ? qsTr("Change") : qsTr("Set up", "password")
                                 onSetClicked: passwordDialog.ask(deviceBox.device.fingerprint)
                                 onClearClicked: {
                                     if (!hostManager.clearPassword(deviceBox.device.fingerprint)) {
@@ -405,10 +405,10 @@ Item {
                                 Layout.fillWidth: true
                                 visible: deviceBox.device.policy !== "none"
                                 compact: true
-                                title: "Свой аутентификатор"
-                                stateText: deviceBox.device.hasTotp ? "Подключён" : "Нет"
+                                title: qsTr("Its own authenticator")
+                                stateText: deviceBox.device.hasTotp ? qsTr("Linked") : qsTr("None")
                                 on: deviceBox.device.hasTotp
-                                setText: deviceBox.device.hasTotp ? "Перенастроить" : "Подключить"
+                                setText: deviceBox.device.hasTotp ? qsTr("Set up again") : qsTr("Link")
                                 onSetClicked: totpDialog.ask(deviceBox.device.fingerprint)
                                 onClearClicked: {
                                     if (!hostManager.clearTotp(deviceBox.device.fingerprint)) {
@@ -431,7 +431,7 @@ Item {
                 spacing: 10
 
                 Label {
-                    text: "Недавно подключались"
+                    text: qsTr("Connected recently")
                     font.pointSize: 13
                     font.bold: true
                 }
@@ -442,8 +442,8 @@ Item {
                     opacity: 0.6
                     font.pointSize: 10
                     text: hostManager.recentDevices.length === 0
-                          ? "Здесь появятся устройства, которым вы разрешили подключиться."
-                          : "Входят через окошко запроса или по общему паролю и коду. Доверить можно, когда к компьютеру никто не подключён."
+                          ? qsTr("Devices you have allowed to connect will appear here.")
+                          : qsTr("They get in through the request window or with the common password and code. You can trust a device when nobody is connected to the computer.")
                 }
 
                 Repeater {
@@ -478,7 +478,7 @@ Item {
                             implicitHeight: 34
                             font.pointSize: 10
                             enabled: !security.locked
-                            text: "Доверить"
+                            text: qsTr("Trust")
                             onClicked: trustDialog.ask(modelData)
                         }
 
@@ -487,7 +487,7 @@ Item {
                             implicitHeight: 34
                             font.pointSize: 10
                             enabled: !security.locked
-                            text: "Забыть"
+                            text: qsTr("Forget")
                             onClicked: {
                                 if (!hostManager.forgetDevice(modelData.fingerprint)) {
                                     security.failed()
@@ -551,7 +551,7 @@ Item {
             implicitHeight: methodRow.compact ? 32 : 36
             font.pointSize: 10
             enabled: !security.locked
-            text: "Убрать"
+            text: qsTr("Remove")
             onClicked: methodRow.clearClicked()
         }
     }
@@ -575,7 +575,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Доверить устройству «" + (trustDialog.device.name || "") + "»?"
+                text: qsTr("Trust the device “%1”?").arg(trustDialog.device.name || "")
                 font.pointSize: 15
                 font.bold: true
             }
@@ -585,8 +585,8 @@ Item {
                 wrapMode: Text.Wrap
                 font.pointSize: 10
                 color: "#F2C94C"
-                text: "Доверенному устройству можно задать свой пароль или аутентификатор — или разрешить входить " +
-                      "вообще без запроса. Доверяйте только своим устройствам."
+                text: qsTr("A trusted device can be given a password or an authenticator of its own — or be let in " +
+                      "without asking at all. Trust only your own devices.")
             }
 
             Label {
@@ -594,10 +594,13 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "Само по себе доверие ничего не открывает: окошко запроса появляется, как и раньше. " +
-                      "Если выберете «Впускать без запроса», устройство будет подключаться в любое время без вашего " +
-                      "разрешения — окошко " + (Qt.platform.os === "windows" ? "и сообщение в трее" : "вверху экрана") +
-                      " только сообщит об этом."
+                text: Qt.platform.os === "windows"
+                      ? qsTr("Trust alone opens nothing: the request window appears as before. " +
+                             "If you choose Let in without asking, the device will connect at any time without your " +
+                             "permission — a window and a message in the tray will only tell you about it.")
+                      : qsTr("Trust alone opens nothing: the request window appears as before. " +
+                             "If you choose Let in without asking, the device will connect at any time without your " +
+                             "permission — a window at the top of the screen will only tell you about it.")
             }
 
             RowLayout {
@@ -607,12 +610,12 @@ Item {
 
                 BoxoButton {
                     primary: false
-                    text: "Отмена"
+                    text: qsTr("Cancel")
                     onClicked: trustDialog.close()
                 }
 
                 BoxoButton {
-                    text: "Доверить"
+                    text: qsTr("Trust")
                     onClicked: {
                         trustDialog.close()
                         if (!hostManager.setTrusted(trustDialog.device.fingerprint, true)) {
@@ -643,7 +646,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Впускать «" + (noneDialog.device.name || "") + "» без запроса?"
+                text: qsTr("Let “%1” in without asking?").arg(noneDialog.device.name || "")
                 font.pointSize: 15
                 font.bold: true
             }
@@ -653,8 +656,8 @@ Item {
                 wrapMode: Text.Wrap
                 font.pointSize: 10
                 color: "#F2C94C"
-                text: "Это устройство будет подключаться к компьютеру без вашего разрешения: без подтверждения, кода и пароля, " +
-                      "в любое время, пока BoxoLight принимает подключения."
+                text: qsTr("This device will connect to the computer without your permission: with no confirmation, code or password, " +
+                      "at any time while BoxoLight accepts connections.")
             }
 
             Label {
@@ -662,9 +665,9 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "О подключении сообщит только окошко в углу экрана" +
-                      (Qt.platform.os === "windows" ? " и сообщение в трее" : "") +
-                      " — в нём можно нажать «Отключить». Включайте это только для своих устройств."
+                text: Qt.platform.os === "windows"
+                      ? qsTr("Only a window in the corner of the screen and a message in the tray will tell you about the connection — you can press Disconnect in the window. Turn this on only for your own devices.")
+                      : qsTr("Only a window in the corner of the screen will tell you about the connection — you can press Disconnect in it. Turn this on only for your own devices.")
             }
 
             RowLayout {
@@ -674,12 +677,12 @@ Item {
 
                 BoxoButton {
                     primary: false
-                    text: "Отмена"
+                    text: qsTr("Cancel")
                     onClicked: noneDialog.close()
                 }
 
                 BoxoButton {
-                    text: "Впускать без запроса"
+                    text: qsTr("Let in without asking")
                     onClicked: {
                         noneDialog.close()
                         if (!hostManager.setPolicy(noneDialog.device.fingerprint, "none")) {
@@ -727,7 +730,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: passwordDialog.fingerprint.length > 0 ? "Пароль для этого устройства" : "Постоянный пароль"
+                text: passwordDialog.fingerprint.length > 0 ? qsTr("Password for this device") : qsTr("Permanent password")
                 font.pointSize: 15
                 font.bold: true
             }
@@ -737,14 +740,14 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "Не короче 6 символов. Кто знает пароль, подключится к компьютеру без вас — выберите такой, который не подобрать."
+                text: qsTr("At least 6 characters. Whoever knows the password connects to the computer without you — choose one that cannot be guessed.")
             }
 
             TextField {
                 id: first
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
-                placeholderText: "Пароль"
+                placeholderText: qsTr("Password")
                 selectByMouse: true
                 onAccepted: second.forceActiveFocus()
             }
@@ -753,7 +756,7 @@ Item {
                 id: second
                 Layout.fillWidth: true
                 echoMode: TextInput.Password
-                placeholderText: "Ещё раз"
+                placeholderText: qsTr("Once more")
                 selectByMouse: true
                 onAccepted: passwordDialog.save()
             }
@@ -763,7 +766,7 @@ Item {
                 font.pointSize: 10
                 color: "#FF8A8A"
                 opacity: second.text.length > 0 && first.text !== second.text ? 1.0 : 0.0
-                text: "Пароли не совпадают."
+                text: qsTr("The passwords do not match.")
             }
 
             RowLayout {
@@ -772,12 +775,12 @@ Item {
 
                 BoxoButton {
                     primary: false
-                    text: "Отмена"
+                    text: qsTr("Cancel")
                     onClicked: passwordDialog.close()
                 }
 
                 BoxoButton {
-                    text: "Сохранить"
+                    text: qsTr("Save")
                     enabled: passwordDialog.fine
                     onClicked: passwordDialog.save()
                 }
@@ -817,7 +820,7 @@ Item {
                 security.failed()
             }
             else {
-                message = "Код не подошёл. Проверьте ключ в приложении и время на телефоне."
+                message = qsTr("Wrong code. Check the key in the app and the time on the phone.")
                 totpCode.clear()
                 totpCode.forceActiveFocus()
             }
@@ -829,7 +832,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Приложение-аутентификатор"
+                text: qsTr("Authenticator app")
                 font.pointSize: 15
                 font.bold: true
             }
@@ -839,8 +842,8 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "1. Откройте Google Authenticator или похожее приложение и добавьте запись «Ввести ключ настройки» " +
-                      "(тип — по времени). Ключ:"
+                text: qsTr("1. Open Google Authenticator or a similar app and add an entry with “Enter a setup key” " +
+                      "(type: time-based). The key:")
             }
 
             RowLayout {
@@ -873,7 +876,7 @@ Item {
                     primary: false
                     implicitHeight: 40
                     font.pointSize: 10
-                    text: "Скопировать"
+                    text: qsTr("Copy")
                     onClicked: hostManager.copyText(totpDialog.setup.secret || "")
                 }
             }
@@ -883,7 +886,7 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: "2. Введите 6 цифр, которые показывает приложение:"
+                text: qsTr("2. Type the 6 digits the app shows:")
             }
 
             PinInput {
@@ -909,12 +912,12 @@ Item {
 
                 BoxoButton {
                     primary: false
-                    text: "Отмена"
+                    text: qsTr("Cancel")
                     onClicked: totpDialog.close()
                 }
 
                 BoxoButton {
-                    text: "Подключить"
+                    text: qsTr("Link")
                     enabled: totpCode.complete
                     onClicked: totpDialog.save()
                 }

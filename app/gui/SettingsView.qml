@@ -672,7 +672,7 @@ Flickable {
 
                 Label {
                     width: parent.width
-                    text: "Качество картинки"
+                    text: qsTr("Picture quality")
                     font.pointSize: 11
                     wrapMode: Text.Wrap
                 }
@@ -682,7 +682,7 @@ Flickable {
                     spacing: 2
 
                     Repeater {
-                        model: ["Производительность", "Баланс", "Качество", "Своё"]
+                        model: [qsTr("Performance"), qsTr("Balance"), qsTr("Quality"), qsTr("Custom")]
 
                         TabChip {
                             sidePadding: 11
@@ -705,10 +705,10 @@ Flickable {
                     wrapMode: Text.Wrap
                     text: {
                         switch (StreamingPreferences.qualityPreset) {
-                        case 0: return "Меньше трафика и задержек: для медленного или мобильного интернета. Картинка проще."
-                        case 1: return "Скорость подбирается под разрешение и частоту кадров. Подходит в большинстве случаев."
-                        case 2: return "Самая чёткая картинка: для локальной сети и быстрого интернета."
-                        default: return "Скорость задаёте вы ползунком ниже — например, под скорость своего интернета."
+                        case 0: return qsTr("Less traffic and delay: for slow or mobile internet. The picture is simpler.")
+                        case 1: return qsTr("The bitrate is chosen for the resolution and the frame rate. Fits most cases.")
+                        case 2: return qsTr("The sharpest picture: for a local network and fast internet.")
+                        default: return qsTr("You set the bitrate with the slider below — for example, to match the speed of your internet.")
                         }
                     }
                 }
@@ -718,7 +718,7 @@ Flickable {
                     id: bitrateTitle
                     font.pointSize: 10
                     wrapMode: Text.Wrap
-                    text: "Скорость потока: " + (slider.value / 1000.0) + " Мбит/с"
+                    text: qsTr("Stream bitrate: %1 Mbps").arg(slider.value / 1000.0)
                 }
 
                 Slider {
@@ -992,7 +992,7 @@ Flickable {
                 CheckBox {
                     id: muteOnFocusLossCheck
                     width: parent.width
-                    text: qsTr("Mute audio stream when Moonlight is not the active window")
+                    text: qsTr("Mute audio stream when BoxoLight is not the active window")
                     font.pointSize: 11
                     visible: SystemProperties.hasDesktopEnvironment
                     checked: StreamingPreferences.muteOnFocusLoss
@@ -1003,7 +1003,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Mutes Moonlight's audio when you Alt+Tab out of the stream or click on a different window.")
+                    ToolTip.text: qsTr("Mutes BoxoLight's audio when you Alt+Tab out of the stream or click on a different window.")
                 }
             }
         }
@@ -1067,174 +1067,48 @@ Flickable {
                     wrapMode: Text.Wrap
                 }
 
-                AutoResizingComboBox {
-                    // ignore setting the index at first, and actually set it when the component is loaded
-                    Component.onCompleted: {
-                        var saved_language = StreamingPreferences.language
-                        currentIndex = 0
-                        for (var i = 0; i < languageListModel.count; i++) {
-                            var el_language = languageListModel.get(i).val;
-                            if (saved_language === el_language) {
-                                currentIndex = i
-                                break
-                            }
-                        }
-
-                        activated(currentIndex)
-                    }
-
+                ComboBox {
                     id: languageComboBox
-                    textRole: "text"
-                    model: ListModel {
-                        id: languageListModel
-                        ListElement {
-                            text: qsTr("Automatic")
-                            val: StreamingPreferences.LANG_AUTO
-                        }
-                        ListElement {
-                            text: "Deutsch" // German
-                            val: StreamingPreferences.LANG_DE
-                        }
-                        ListElement {
-                            text: "English"
-                            val: StreamingPreferences.LANG_EN
-                        }
-                        ListElement {
-                            text: "Français" // French
-                            val: StreamingPreferences.LANG_FR
-                        }
-                        ListElement {
-                            text: "简体中文" // Simplified Chinese
-                            val: StreamingPreferences.LANG_ZH_CN
-                        }
-                        ListElement {
-                            text: "Norwegian Bokmål"
-                            val: StreamingPreferences.LANG_NB_NO
-                        }
-                        ListElement {
-                            text: "русский" // Russian
-                            val: StreamingPreferences.LANG_RU
-                        }
-                        ListElement {
-                            text: "Español" // Spanish
-                            val: StreamingPreferences.LANG_ES
-                        }
-                        ListElement {
-                            text: "日本語" // Japanese
-                            val: StreamingPreferences.LANG_JA
-                        }
-                        ListElement {
-                            text: "Tiếng Việt" // Vietnamese
-                            val: StreamingPreferences.LANG_VI
-                        }
-                        ListElement {
-                            text: "ภาษาไทย" // Thai
-                            val: StreamingPreferences.LANG_TH
-                        }
-                        ListElement {
-                            text: "한국어" // Korean
-                            val: StreamingPreferences.LANG_KO
-                        }
-                        ListElement {
-                            text: "Magyar" // Hungarian
-                            val: StreamingPreferences.LANG_HU
-                        }
-                        ListElement {
-                            text: "Nederlands" // Dutch
-                            val: StreamingPreferences.LANG_NL
-                        }
-                        ListElement {
-                            text: "Svenska" // Swedish
-                            val: StreamingPreferences.LANG_SV
-                        }
-                        ListElement {
-                            text: "Türkçe" // Turkish
-                            val: StreamingPreferences.LANG_TR
-                        }
-                        /* ListElement {
-                            text: "Українська" // Ukrainian
-                            val: StreamingPreferences.LANG_UK
-                        } */
-                        ListElement {
-                            text: "繁體中文" // Traditional Chinese
-                            val: StreamingPreferences.LANG_ZH_TW
-                        }
-                        ListElement {
-                            text: "Português" // Portuguese
-                            val: StreamingPreferences.LANG_PT
-                        }
-                        ListElement {
-                            text: "Português do Brasil" // Brazilian Portuguese
-                            val: StreamingPreferences.LANG_PT_BR
-                        }
-                        ListElement {
-                            text: "Ελληνικά" // Greek
-                            val: StreamingPreferences.LANG_EL
-                        }
-                        ListElement {
-                            text: "Italiano" // Italian
-                            val: StreamingPreferences.LANG_IT
-                        }
-                        /* ListElement {
-                            text: "हिन्दी, हिंदी" // Hindi
-                            val: StreamingPreferences.LANG_HI
-                        } */
-                        ListElement {
-                            text: "Język polski" // Polish
-                            val: StreamingPreferences.LANG_PL
-                        }
-                        ListElement {
-                            text: "Čeština" // Czech
-                            val: StreamingPreferences.LANG_CS
-                        }
-                        /* ListElement {
-                            text: "עִבְרִית" // Hebrew
-                            val: StreamingPreferences.LANG_HE
-                        } */
-                        /* ListElement {
-                            text: "کرمانجیی خواروو" // Central Kurdish
-                            val: StreamingPreferences.LANG_CKB
-                        } */
-                        /* ListElement {
-                            text: "Lietuvių kalba" // Lithuanian
-                            val: StreamingPreferences.LANG_LT
-                        } */
-                        /* ListElement {
-                            text: "Eesti" // Estonian
-                            val: StreamingPreferences.LANG_ET
-                        } */
-                        ListElement {
-                            text: "Български" // Bulgarian
-                            val: StreamingPreferences.LANG_BG
-                        }
-                        /* ListElement {
-                            text: "Esperanto"
-                            val: StreamingPreferences.LANG_EO
-                        } */
-                        ListElement {
-                            text: "தமிழ்" // Tamil
-                            val: StreamingPreferences.LANG_TA
-                        }
-                    }
-                    // ::onActivated must be used, as it only listens for when the index is changed by a human
-                    onActivated : {
-                        // Retranslating is expensive, so only do it if the language actually changed
-                        var new_language = languageListModel.get(currentIndex).val
-                        if (StreamingPreferences.language !== new_language) {
-                            StreamingPreferences.language = languageListModel.get(currentIndex).val
-                            if (!StreamingPreferences.retranslate()) {
-                                ToolTip.show(qsTr("You must restart Moonlight for this change to take effect"), 5000)
-                            }
-                            else {
-                                // Force the back operation to pop any AppView pages that exist.
-                                // The AppView stops working after retranslate() for some reason.
-                                window.clearOnBack = true
+                    width: 260
+                    textRole: "name"
 
-                                // Signal other controls to adjust their text
-                                languageChanged()
+                    // The first entry follows the language of the system
+                    function fill() {
+                        var list = [{ code: "", name: qsTr("As in the system") }]
+                        var languages = StreamingPreferences.languages()
+                        for (var i = 0; i < languages.length; i++) {
+                            list.push(languages[i])
+                        }
+                        model = list
+
+                        var saved = StreamingPreferences.uiLanguage
+                        currentIndex = 0
+                        for (var j = 0; j < list.length; j++) {
+                            if (list[j].code === saved) {
+                                currentIndex = j
                             }
                         }
                     }
+
+                    Component.onCompleted: fill()
+
+                    onActivated: {
+                        var code = model[currentIndex].code
+                        if (code !== StreamingPreferences.uiLanguage) {
+                            StreamingPreferences.uiLanguage = code
+                            fill()
+                            // Lists that were filled once take their texts again
+                            languageChanged()
+                        }
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    opacity: 0.5
+                    font.pointSize: 9
+                    text: qsTr("A language is one file. How to add yours is described on the project page.")
                 }
 
                 Label {
@@ -1363,7 +1237,7 @@ Flickable {
             id: boxoSettingsGroupBox
             visible: settingsPage.section === 2
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
-                        heading: "Пульт, окно и обновления"
+                        heading: qsTr("Remote, window and updates")
             font.pointSize: 11
 
             Column {
@@ -1372,7 +1246,7 @@ Flickable {
 
                 Label {
                     width: parent.width
-                    text: "Ваше имя"
+                    text: qsTr("Your name")
                     font.pointSize: 11
                 }
 
@@ -1392,15 +1266,15 @@ Flickable {
                     font.pointSize: 9
                     opacity: 0.7
                     bottomPadding: 8
-                    text: "Так вы будете подписаны в запросе на подключение на другом компьютере. " +
-                          "Если оставить пустым, подставится имя пользователя системы."
+                    text: qsTr("This is how you are signed in the connection request on the other computer. " +
+                          "If left empty, the user name of the system is used.")
                 }
 
                 CheckBox {
                     id: showBubbleCheck
                     hoverEnabled: true
                     width: parent.width
-                    text: "Пульт поверх трансляции"
+                    text: qsTr("The remote over the picture")
                     font.pointSize: 11
                     checked: StreamingPreferences.showBubble
                     onCheckedChanged: {
@@ -1410,7 +1284,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: "Кнопку с логотипом можно перетаскивать и закреплять. По щелчку открывается меню: полный экран, монитор, качество, клавиши, отключение. Скрыть и вернуть: Ctrl+Alt+Shift+B."
+                    ToolTip.text: qsTr("The button with the logo can be dragged and pinned. A click opens the menu: full screen, monitor, keys, disconnecting. Hide and bring back: Ctrl+Alt+Shift+B.")
                 }
 
                 Row {
@@ -1422,7 +1296,7 @@ Flickable {
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 215
-                        text: "Размер пульта"
+                        text: qsTr("Size of the remote")
                         font.pointSize: 11
                     }
 
@@ -1455,7 +1329,7 @@ Flickable {
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 215
-                        text: "Непрозрачность в покое"
+                        text: qsTr("Opacity at rest")
                         font.pointSize: 11
                     }
 
@@ -1488,7 +1362,7 @@ Flickable {
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 215
-                        text: "Непрозрачность под курсором"
+                        text: qsTr("Opacity under the cursor")
                         font.pointSize: 11
                     }
 
@@ -1518,9 +1392,9 @@ Flickable {
 
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "Версия " + updater.currentVersion + (updater.state === BoxoUpdater.UpToDate ? " — последняя" :
-                              (updater.state === BoxoUpdater.Checking ? " — проверка…" :
-                              (updater.latestVersion.length > 0 ? " — есть " + updater.latestVersion + " (раздел «Подключение»)" :
+                        text: qsTr("Version %1").arg(updater.currentVersion) + (updater.state === BoxoUpdater.UpToDate ? " — " + qsTr("the latest") :
+                              (updater.state === BoxoUpdater.Checking ? " — " + qsTr("checking…") :
+                              (updater.latestVersion.length > 0 ? " — " + qsTr("%1 is available (section Connection)").arg(updater.latestVersion) :
                               (updater.state === BoxoUpdater.Failed ? " — " + updater.errorText : ""))))
                         font.pointSize: 11
                         width: parent.width - 240
@@ -1531,7 +1405,7 @@ Flickable {
                         primary: false
                         implicitHeight: 36
                         font.pointSize: 10
-                        text: "Проверить обновления"
+                        text: qsTr("Check for updates")
                         enabled: updater.state !== BoxoUpdater.Checking && updater.state !== BoxoUpdater.Downloading &&
                                  updater.state !== BoxoUpdater.Installing
                         onClicked: updater.check(true)
@@ -1541,7 +1415,7 @@ Flickable {
                 CheckBox {
                     hoverEnabled: true
                     width: parent.width
-                    text: "Проверять обновления автоматически"
+                    text: qsTr("Check for updates automatically")
                     font.pointSize: 11
                     checked: updater.autoCheck
                     onCheckedChanged: updater.autoCheck = checked
@@ -1554,8 +1428,10 @@ Flickable {
 
                     Label {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "При закрытии окна"
+                        text: qsTr("When the window is closed")
                         font.pointSize: 11
+                        width: parent.width - closeActionCombo.width - parent.spacing
+                        wrapMode: Text.Wrap
                     }
 
                     ComboBox {
@@ -1563,17 +1439,20 @@ Flickable {
                         width: 230
                         textRole: "text"
                         model: [
-                            { text: "спрашивать", value: "ask" },
-                            { text: "сворачивать в трей", value: "tray" },
-                            { text: "закрывать полностью", value: "quit" }
+                            { text: qsTr("ask"), value: "ask" },
+                            { text: qsTr("minimize to the tray"), value: "tray" },
+                            { text: qsTr("close completely"), value: "quit" }
                         ]
-                        Component.onCompleted: {
+                        function sync() {
                             for (var i = 0; i < model.length; i++) {
                                 if (model[i].value === shell.closeAction) {
                                     currentIndex = i
                                 }
                             }
                         }
+                        Component.onCompleted: sync()
+                        // A change of the language builds the list anew
+                        onModelChanged: sync()
                         onActivated: shell.closeAction = model[currentIndex].value
                     }
                 }
@@ -1585,8 +1464,8 @@ Flickable {
                     opacity: 0.5
                     textFormat: Text.StyledText
                     linkColor: "#7DBBF0"
-                    text: "BoxoLight — свободная программа (GNU GPL v3). Основана на Moonlight, трансляцию ведёт Sunshine. " +
-                          "<a href=\"https://github.com/boodmi/BoxoLight\">Исходный код и лицензии</a>"
+                    text: qsTr("BoxoLight is free software (GNU GPL v3). It is based on Moonlight, the streaming is done by Sunshine.") +
+                          " <a href=\"https://github.com/boodmi/BoxoLight\">" + qsTr("Source code and licenses") + "</a>"
                     onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                 }
             }
@@ -1626,7 +1505,7 @@ Flickable {
                     id: showLocalCursorCheck
                     hoverEnabled: true
                     width: parent.width
-                    text: "Локальный курсор поверх трансляции"
+                    text: qsTr("Local cursor over the picture")
                     font.pointSize: 11
                     checked: StreamingPreferences.showLocalCursor
                     onCheckedChanged: {
@@ -1636,15 +1515,15 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: "Курсор виден сразу после подключения, даже если удалённый компьютер не передаёт свой (так часто бывает на Linux). " +
-                                  "Отключите, если видите два курсора. Во время трансляции переключается по Ctrl+Alt+Shift+C."
+                    ToolTip.text: qsTr("The cursor is visible right after connecting, even if the remote computer does not send its own (this is common on Linux). " +
+                                  "Turn it off if you see two cursors. During a session it is switched with Ctrl+Alt+Shift+C.")
                 }
 
                 CheckBox {
                     id: clipboardSyncCheck
                     hoverEnabled: true
                     width: parent.width
-                    text: "Общий буфер обмена и файлы"
+                    text: qsTr("Shared clipboard and files")
                     font.pointSize: 11
                     checked: StreamingPreferences.clipboardSync
                     onCheckedChanged: {
@@ -1654,8 +1533,8 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: "Скопируйте на одном компьютере — вставьте на другом. Файлы начинают передаваться в момент вставки. " +
-                                  "Работает, когда на удалённом компьютере тоже запущен BoxoLight («Этот компьютер» включён)."
+                    ToolTip.text: qsTr("Copy on one computer — paste on the other. Files start to transfer at the moment of pasting. " +
+                                  "Works when BoxoLight runs on the remote computer too (This computer is turned on).")
                 }
 
                 Row {
@@ -1674,7 +1553,7 @@ Flickable {
                         ToolTip.timeout: 10000
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.") + "\n\n" +
-                                      qsTr("NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including Moonlight.")
+                                      qsTr("NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including BoxoLight.")
                     }
 
                     AutoResizingComboBox {
@@ -1839,7 +1718,7 @@ Flickable {
                 CheckBox {
                     id: backgroundGamepadCheck
                     width: parent.width
-                    text: qsTr("Process gamepad input when Moonlight is in the background")
+                    text: qsTr("Process gamepad input when BoxoLight is in the background")
                     font.pointSize: 11
                     visible: SystemProperties.hasDesktopEnvironment
                     checked: StreamingPreferences.backgroundGamepad
@@ -1850,7 +1729,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Allows Moonlight to capture gamepad inputs even if it's not the current window in focus")
+                    ToolTip.text: qsTr("Allows BoxoLight to capture gamepad inputs even if it's not the current window in focus")
                 }
             }
         }

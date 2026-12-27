@@ -87,7 +87,7 @@ Window {
                         font.pointSize: 12
                         font.bold: true
                         color: "#EAF4FC"
-                        text: prompt.request.name || "Устройство"
+                        text: prompt.request.name || qsTr("Device")
                     }
 
                     Label {
@@ -107,10 +107,10 @@ Window {
                 opacity: 0.6
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
-                text: prompt.notice ? "Доверенное устройство подключается без запроса — так вы для него настроили."
-                    : prompt.code.length > 0 ? (prompt.request.trusted ? "Доверенное. Хочет подключиться. Код для него:"
-                                                                       : "Хочет подключиться. Код для него:")
-                    : "Хочет подключиться. Слишком много неверных кодов — впустить можно только кнопкой."
+                text: prompt.notice ? qsTr("A trusted device connects without asking — this is how you set it up.")
+                    : prompt.code.length > 0 ? (prompt.request.trusted ? qsTr("Trusted. Wants to connect. The code for it:")
+                                                                       : qsTr("Wants to connect. The code for it:"))
+                    : qsTr("Wants to connect. Too many wrong codes — it can be let in only with the button.")
             }
 
             Item {
@@ -163,7 +163,7 @@ Window {
                     implicitHeight: 38
                     primary: false
                     danger: true
-                    text: prompt.notice ? "Отключить" : "Отклонить"
+                    text: prompt.notice ? qsTr("Disconnect", "someone else") : qsTr("Decline")
                     enabled: prompt.has
                     onClicked: {
                         bridge.answer(prompt.request.id, false)
@@ -174,7 +174,7 @@ Window {
                 BoxoButton {
                     Layout.fillWidth: true
                     implicitHeight: 38
-                    text: prompt.notice ? "Хорошо" : "Подтвердить"
+                    text: prompt.notice ? qsTr("OK") : qsTr("Confirm")
                     enabled: prompt.has
                     onClicked: {
                         bridge.answer(prompt.request.id, true)

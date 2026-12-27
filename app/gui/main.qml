@@ -311,14 +311,14 @@ ApplicationWindow {
             Item { width: 1; height: 14 }
 
             NavButton {
-                text: "Подключение"
+                text: qsTr("Connection")
                 iconSource: "qrc:/res/nav_connect.svg"
                 selected: toolBar.page === "connect"
                 onClicked: showPage("connect")
             }
 
             NavButton {
-                text: "Этот компьютер"
+                text: qsTr("This computer")
                 // The Mac version only connects to other computers
                 visible: Qt.platform.os !== "osx"
                 iconSource: "qrc:/res/nav_host.svg"
@@ -329,7 +329,7 @@ ApplicationWindow {
 
             NavButton {
                 id: settingsButton
-                text: "Настройки"
+                text: qsTr("Settings")
                 iconSource: "qrc:/res/settings.svg"
                 selected: toolBar.page === "settings"
                 onClicked: showPage("settings")
@@ -365,7 +365,7 @@ ApplicationWindow {
 
             Label {
                 anchors.centerIn: parent
-                text: "Обновить"
+                text: qsTr("Update")
                 font.pointSize: 9
                 font.bold: true
             }
@@ -389,7 +389,7 @@ ApplicationWindow {
         anchors.top: titleBar.bottom
         height: visible ? 64 : 0
         verticalAlignment: Text.AlignVCenter
-        text: "Настройки"
+        text: qsTr("Settings")
         font.pointSize: 20
         font.bold: true
     }
@@ -405,8 +405,8 @@ ApplicationWindow {
         spacing: 6
 
         Repeater {
-            model: Qt.platform.os === "osx" ? ["Изображение", "Звук и ввод", "Программа"]
-                                            : ["Изображение", "Звук и ввод", "Программа", "Безопасность"]
+            model: Qt.platform.os === "osx" ? [qsTr("Picture"), qsTr("Sound and input"), qsTr("Program")]
+                                            : [qsTr("Picture"), qsTr("Sound and input"), qsTr("Program"), qsTr("Security")]
 
             TabChip {
                 text: modelData
@@ -688,7 +688,7 @@ ApplicationWindow {
                 requestDialog.close()
             }
             else {
-                requestDialog.message = "Код не подошёл. Проверьте его на экране того устройства."
+                requestDialog.message = qsTr("Wrong code. Check it on the screen of that device.")
                 requestPin.clear()
                 requestPin.forceActiveFocus()
             }
@@ -728,7 +728,7 @@ ApplicationWindow {
 
             Label {
                 Layout.fillWidth: true
-                text: "Запрос на подключение"
+                text: qsTr("Connection request")
                 font.pointSize: 16
                 font.bold: true
             }
@@ -738,9 +738,8 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 font.pointSize: 11
                 textFormat: Text.PlainText
-                text: "«" + (requestDialog.request.name || "Устройство") + "»" +
-                      (requestDialog.request.address ? " (" + requestDialog.request.address + ")" : "") +
-                      " хочет управлять этим компьютером."
+                text: qsTr("“%1” wants to control this computer.").arg((requestDialog.request.name || qsTr("Device")) +
+                      (requestDialog.request.address ? " (" + requestDialog.request.address + ")" : ""))
             }
 
             Label {
@@ -748,8 +747,8 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 opacity: 0.65
                 font.pointSize: 10
-                text: "Чтобы разрешить, введите код из 4 цифр, который показан на экране того устройства. " +
-                      "Если вы не ждёте подключения — отклоните: запросы с этого адреса не будут показываться 10 минут."
+                text: qsTr("To allow, type the 4-digit code shown on the screen of that device. " +
+                      "If you do not expect a connection — decline: requests from this address will not be shown for 10 minutes.")
             }
 
             PinInput {
@@ -779,7 +778,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     primary: false
                     danger: true
-                    text: "Отклонить"
+                    text: qsTr("Decline")
                     onClicked: {
                         hostManager.rejectPairing(requestDialog.request.id, requestDialog.request.address)
                         requestDialog.close()
@@ -789,7 +788,7 @@ ApplicationWindow {
                 BoxoButton {
                     Layout.fillWidth: true
                     enabled: requestPin.complete && !requestDialog.busy
-                    text: "Разрешить"
+                    text: qsTr("Allow")
                     onClicked: requestDialog.allow()
                 }
             }
@@ -806,7 +805,7 @@ ApplicationWindow {
 
             Label {
                 Layout.fillWidth: true
-                text: "Закрыть BoxoLight?"
+                text: qsTr("Close BoxoLight?")
                 font.pointSize: 16
                 font.bold: true
             }
@@ -817,8 +816,8 @@ ApplicationWindow {
                 opacity: 0.7
                 font.pointSize: 10
                 text: hostManager.agentRunning ?
-                          "Этот компьютер сейчас принимает подключения. В трее он останется доступным, а окно можно будет открыть снова по значку. Если закрыть полностью, подключиться к нему будет нельзя." :
-                          "В трее BoxoLight останется под рукой: окно открывается по значку. Выбор запомнится, изменить его можно в настройках."
+                          qsTr("This computer accepts connections right now. In the tray it stays available, and the window can be opened again from the icon. If you close it completely, nobody can connect to it.") :
+                          qsTr("In the tray BoxoLight stays at hand: the window opens from the icon. The choice is remembered, you can change it in the settings.")
             }
 
             RowLayout {
@@ -828,7 +827,7 @@ ApplicationWindow {
 
                 BoxoButton {
                     Layout.fillWidth: true
-                    text: "Свернуть в трей"
+                    text: qsTr("Minimize to the tray")
                     onClicked: {
                         closeDialog.close()
                         shell.closeAction = "tray"
@@ -839,7 +838,7 @@ ApplicationWindow {
                 BoxoButton {
                     Layout.fillWidth: true
                     primary: false
-                    text: "Закрыть полностью"
+                    text: qsTr("Close completely")
                     onClicked: {
                         closeDialog.close()
                         shell.closeAction = "quit"

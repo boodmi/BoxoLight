@@ -1,4 +1,5 @@
 #include "boxoupdater.h"
+#include "backend/boxolang.h"
 #include "hostconfig.h"
 
 #include <QCoreApplication>
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
+#include <QProcess>
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSettings>
@@ -139,8 +141,8 @@ void BoxoUpdater::onCheckFinished(QNetworkReply* reply, bool manual)
 
     int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError) {
-        failed(status == 404 ? QString("Список версий недоступен (ответ 404).")
-                             : QString("Не удалось проверить обновления: %1").arg(reply->errorString()));
+        failed(status == 404 ? QString(Tr("The list of versions is not available (reply 404)."))
+                             : QString(Tr("Could not check for updates: %1")).arg(reply->errorString()));
         return;
     }
 
@@ -148,7 +150,7 @@ void BoxoUpdater::onCheckFinished(QNetworkReply* reply, bool manual)
     QString tag = release.value("tag_name").toString();
     int revision = versionNumber(tag);
     if (revision == 0) {
-        failed("Не удалось разобрать ответ сервера обновлений.");
+        failed(Tr("Could not read the reply of the update server."));
         return;
     }
 
@@ -209,7 +211,7 @@ void BoxoUpdater::install()
     if (!m_File->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         delete m_File;
         m_File = nullptr;
-        setState(Failed, "Не удалось создать файл для загрузки обновления.");
+        setState(Failed, Tr("Could not create a file to download the update into."));
         return;
     }
 
@@ -254,7 +256,7 @@ void BoxoUpdater::onDownloadFinished(QNetworkReply* reply)
     }
 
     if (reply->error() != QNetworkReply::NoError || path.isEmpty() || QFileInfo(path).size() < 1024 * 1024) {
-        setState(Failed, QString("Не удалось загрузить обновление: %1").arg(reply->errorString()));
+        setState(Failed, QString(Tr("Could not download the update: %1")).arg(reply->errorString()));
         return;
     }
 
@@ -278,33 +280,39 @@ void BoxoUpdater::runInstaller(const QString& path)
     }
 
 #if defined(Q_OS_WIN32)
-    // Silent: asks for administrator rights, replaces the files, starts the program
-    if (!QProcess::startDetached(QDir::toNativeSeparators(path), QStringList() << "/S")) {
+    // Silent: asks for administrator rights, replaces the files, starts the program.
+    // The new version goes where this one runs from, not where the installer
+    // would put it by default. /D= has to be the last thing on the command
+    // line and takes no quotes, spaces in the path included.
+    QProcess installer;
+    installer.setProgram(QDir::toNativeSeparators(path));
+    installer.setNativeArguments("/S /D=" + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()));
+    if (!installer.startDetached()) {
         QSettings().remove(SER_RESTARTHOST);
-        setState(Failed, "Не удалось запустить установщик. Файл лежит здесь: " + QDir::toNativeSeparators(path));
+        setState(Failed, Tr("Could not start the installer. The file is here: %1").arg(QDir::toNativeSeparators(path)));
         return;
     }
     // The installer closes us. If we are still here, it didn't work out.
     QTimer::singleShot(120000, this, [this, path]() {
         if (m_State == Installing) {
             QSettings().remove(SER_RESTARTHOST);
-            setState(Failed, "Установщик не завершил работу. Запустите его вручную: " + QDir::toNativeSeparators(path));
+            setState(Failed, Tr("The installer did not finish. Run it yourself: %1").arg(QDir::toNativeSeparators(path)));
         }
     });
 #elif defined(Q_OS_DARWIN)
     // The disk image opens in Finder; the new version is dragged over the old one
     QSettings().remove(SER_RESTARTHOST);
     if (QProcess::startDetached("/usr/bin/open", QStringList() << path)) {
-        setState(Failed, "Обновление загружено и открыто. Закройте BoxoLight и перетащите новую версию в «Программы».");
+        setState(Failed, Tr("The update is downloaded and opened. Quit BoxoLight and drag the new version to Applications."));
     }
     else {
-        setState(Failed, "Обновление загружено: " + path);
+        setState(Failed, Tr("The update is downloaded: %1").arg(path));
     }
 #else
     QString pkexec = QStandardPaths::findExecutable("pkexec");
     if (pkexec.isEmpty()) {
         QSettings().remove(SER_RESTARTHOST);
-        setState(Failed, "Обновление загружено: " + path + ". Установите его командой sudo apt install " + path);
+        setState(Failed, Tr("The update is downloaded: %1. Install it with: sudo apt install %1").arg(path));
         return;
     }
 
@@ -317,8 +325,8 @@ void BoxoUpdater::runInstaller(const QString& path)
             QSettings().remove(SER_RESTARTHOST);
             qWarning() << "Updater: installer output:" << output.right(2000);
             setState(Failed, exitCode == 126 || exitCode == 127 ?
-                         QString("Установка отменена: пароль не был введён.") :
-                         QString("Установка не удалась (код %1). Можно вручную: sudo apt install %2").arg(exitCode).arg(path));
+                         QString(Tr("The installation was cancelled: no password was entered.")) :
+                         QString(Tr("The installation failed (code %1). You can do it yourself: sudo apt install %2")).arg(exitCode).arg(path));
             return;
         }
 
@@ -333,7 +341,7 @@ void BoxoUpdater::runInstaller(const QString& path)
         if (error == QProcess::FailedToStart) {
             process->deleteLater();
             QSettings().remove(SER_RESTARTHOST);
-            setState(Failed, "Не удалось запустить установку обновления.");
+            setState(Failed, Tr("Could not start the installation of the update."));
         }
     });
     process->setProcessChannelMode(QProcess::MergedChannels);

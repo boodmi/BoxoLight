@@ -1,4 +1,5 @@
 #include "boxotray.h"
+#include "backend/boxolang.h"
 
 #include <QDir>
 #include <QFile>
@@ -237,7 +238,7 @@ void BoxoTray::applyIcon()
     }
 #endif
     m_Tray->updateIcon(icon);
-    m_Tray->updateToolTip(m_Label.isEmpty() ? m_ToolTip : QString("BoxoLight — подключено: %1").arg(m_Label));
+    m_Tray->updateToolTip(m_Label.isEmpty() ? m_ToolTip : QString(Tr("BoxoLight — connected: %1")).arg(m_Label));
 #ifdef Q_OS_LINUX
     if (!previous.isEmpty()) {
         QFile::remove(previous);

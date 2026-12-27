@@ -9,7 +9,7 @@ import HostManager 1.0
 // connects, the place for their PIN, and the devices that have access.
 Flickable {
     id: hostView
-    objectName: "Этот компьютер"
+    objectName: qsTr("This computer")
 
     readonly property bool running: hostManager.state === HostManager.Running
     readonly property bool wide: width >= 860
@@ -146,17 +146,17 @@ Flickable {
                         text: {
                             switch (hostManager.state) {
                             case HostManager.Running:
-                                return "К этому компьютеру можно подключиться"
+                                return qsTr("You can connect to this computer")
                             case HostManager.Starting:
-                                return "Включаем…"
+                                return qsTr("Turning on…")
                             case HostManager.NotInstalled:
-                                return "Не хватает части программы"
+                                return qsTr("A part of the program is missing")
                             case HostManager.NeedLogin:
-                                return "Нужен пароль"
+                                return qsTr("A password is needed")
                             case HostManager.Failed:
-                                return "Не получилось включить"
+                                return qsTr("Could not turn on")
                             default:
-                                return "Подключения выключены"
+                                return qsTr("Connections are off")
                             }
                         }
                     }
@@ -169,19 +169,20 @@ Flickable {
                         text: {
                             switch (hostManager.state) {
                             case HostManager.Running:
-                                return hostManager.hostName + " · экран, звук, буфер обмена и файлы" +
-                                       (hostManager.clipboardActive ? "" : " (буфер обмена включится вместе с переключателем)")
+                                return hostManager.clipboardActive
+                                        ? qsTr("%1 · screen, sound, clipboard and files").arg(hostManager.hostName)
+                                        : qsTr("%1 · screen, sound, clipboard and files (the clipboard turns on together with the switch)").arg(hostManager.hostName)
                             case HostManager.Starting:
-                                return "Это занимает несколько секунд."
+                                return qsTr("This takes a few seconds.")
                             case HostManager.NotInstalled:
-                                return "Не найдена служба трансляции экрана. Переустановите BoxoLight."
+                                return qsTr("The screen streaming service is not found. Reinstall BoxoLight.")
                             case HostManager.NeedLogin:
-                                return "На этом компьютере уже работает другая программа трансляции экрана. " +
-                                       "BoxoLight будет работать через неё — один раз введите логин и пароль её веб-панели."
+                                return qsTr("Another screen streaming program is already running on this computer. " +
+                                       "BoxoLight will work through it — enter the login and the password of its web panel once.")
                             case HostManager.Failed:
                                 return hostManager.errorText
                             default:
-                                return "Включите — и с другого устройства с BoxoLight можно будет управлять этим компьютером."
+                                return qsTr("Turn it on — and this computer can be controlled from another device with BoxoLight.")
                             }
                         }
                     }
@@ -189,7 +190,7 @@ Flickable {
 
                 BoxoButton {
                     visible: hostManager.state === HostManager.NotInstalled && hostManager.canInstallSunshine
-                    text: "Исправить"
+                    text: qsTr("Fix")
                     onClicked: hostManager.installSunshine()
                 }
 
@@ -239,7 +240,7 @@ Flickable {
                     TextField {
                         id: loginUser
                         Layout.fillWidth: true
-                        placeholderText: "Логин"
+                        placeholderText: qsTr("Login")
                         selectByMouse: true
                         onAccepted: loginPassword.forceActiveFocus()
                     }
@@ -247,7 +248,7 @@ Flickable {
                     TextField {
                         id: loginPassword
                         Layout.fillWidth: true
-                        placeholderText: "Пароль"
+                        placeholderText: qsTr("Password")
                         echoMode: TextInput.Password
                         selectByMouse: true
                         onAccepted: loginButton.clicked()
@@ -255,7 +256,7 @@ Flickable {
 
                     BoxoButton {
                         id: loginButton
-                        text: "Войти"
+                        text: qsTr("Sign in")
                         enabled: loginUser.text.trim().length > 0 && loginPassword.text.length > 0
                         onClicked: hostManager.setLogin(loginUser.text, loginPassword.text)
                     }
@@ -304,7 +305,7 @@ Flickable {
                         }
 
                         Label {
-                            text: "Сообщите свой адрес"
+                            text: qsTr("Tell your address")
                             font.pointSize: 13
                             font.bold: true
                         }
@@ -315,14 +316,14 @@ Flickable {
                         wrapMode: Text.Wrap
                         opacity: 0.6
                         font.pointSize: 10
-                        text: "Его вводят в BoxoLight на другом устройстве, в разделе «Подключение»."
+                        text: qsTr("It is typed in BoxoLight on the other device, in the section Connection.")
                     }
 
                     Label {
                         visible: hostManager.addresses.length === 0
                         opacity: 0.6
                         font.pointSize: 11
-                        text: "Нет подключения к сети."
+                        text: qsTr("No network connection.")
                     }
 
                     Repeater {
@@ -385,7 +386,7 @@ Flickable {
 
                                 Label {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: addressRow.copied ? "Скопировано" : "Копировать"
+                                    text: addressRow.copied ? qsTr("Copied") : qsTr("Copy")
                                     font.pointSize: 9
                                     color: addressRow.copied ? "#3DDC97" : "#7FC1F5"
                                     opacity: addressRow.copied || addressArea.containsMouse ? 1.0 : 0.7
@@ -410,7 +411,7 @@ Flickable {
                         wrapMode: Text.Wrap
                         opacity: 0.45
                         font.pointSize: 9
-                        text: "Подойдёт адрес из той сети, которая у вас общая с подключающимся."
+                        text: qsTr("Use the address from the network you share with the one who connects.")
                     }
                 }
             }
@@ -450,7 +451,7 @@ Flickable {
                         }
 
                         Label {
-                            text: "Подтвердите подключение"
+                            text: qsTr("Confirm the connection")
                             font.pointSize: 13
                             font.bold: true
                         }
@@ -461,9 +462,9 @@ Flickable {
                         wrapMode: Text.Wrap
                         font.pointSize: 10
                         opacity: 0.6
-                        text: "Когда кто-то подключается, в правом верхнем углу экрана появляется окошко. " +
-                              "Нажмите в нём «Подтвердить» — или сообщите подключающемуся код из окошка. " +
-                              "Без ответа запрос через две минуты отклоняется сам."
+                        text: qsTr("When somebody connects, a window appears in the top right corner of the screen. " +
+                              "Press Confirm in it — or tell the code from the window to the one who connects. " +
+                              "Without an answer the request is declined by itself in two minutes.")
                     }
 
                     Rectangle {
@@ -485,8 +486,8 @@ Flickable {
                             font.pointSize: 10
                             color: "#3DDC97"
                             text: hostManager.sessionActive
-                                  ? "Сейчас подключено: " + hostManager.session.name +
-                                    (hostManager.session.address ? " · " + hostManager.session.address : "")
+                                  ? qsTr("Connected now: %1").arg(hostManager.session.name +
+                                    (hostManager.session.address ? " · " + hostManager.session.address : ""))
                                   : ""
                         }
                     }
@@ -496,7 +497,7 @@ Flickable {
                         primary: false
                         implicitHeight: 38
                         font.pointSize: 10
-                        text: "Доверенные устройства и пароли"
+                        text: qsTr("Trusted devices and passwords")
                         onClicked: {
                             window.settingsSection = 3
                             window.showPage("settings")
@@ -541,7 +542,7 @@ Flickable {
                         }
 
                         Label {
-                            text: "Введите PIN подключающегося"
+                            text: qsTr("Type the PIN of the connecting device")
                             font.pointSize: 13
                             font.bold: true
                         }
@@ -555,15 +556,14 @@ Flickable {
                         color: hostView.request !== null ? "#7FC1F5" : Material.foreground
                         text: {
                             if (hostView.request !== null) {
-                                return "Запрос от " + hostView.request.address +
-                                       (hostManager.pendingPairings.length > 1 ?
-                                            " (и ещё " + (hostManager.pendingPairings.length - 1) + ")" : "") +
-                                       ". Введите 4 цифры с его экрана."
+                                return hostManager.pendingPairings.length > 1
+                                        ? qsTr("A request from %1 (and %2 more). Type the 4 digits from its screen.").arg(hostView.request.address).arg(hostManager.pendingPairings.length - 1)
+                                        : qsTr("A request from %1. Type the 4 digits from its screen.").arg(hostView.request.address)
                             }
                             if (hostManager.legacyPin && hostView.running) {
-                                return "Введите 4 цифры, которые подключающийся видит у себя на экране."
+                                return qsTr("Type the 4 digits the one who connects sees on their screen.")
                             }
-                            return "Нужен только при первом подключении нового устройства. Поле включится, когда придёт запрос."
+                            return qsTr("Needed only at the first connection of a new device. The field turns on when a request comes.")
                         }
                     }
 
@@ -579,7 +579,7 @@ Flickable {
                         spacing: 10
 
                         BoxoButton {
-                            text: "Разрешить"
+                            text: qsTr("Allow")
                             enabled: hostView.canEnterPin && pinInput.complete
                             onClicked: hostView.submitPin()
                         }
@@ -587,7 +587,7 @@ Flickable {
                         BoxoButton {
                             primary: false
                             visible: hostView.request !== null
-                            text: "Отклонить"
+                            text: qsTr("Decline")
                             onClicked: hostManager.rejectPairing(hostView.request.id, hostView.request.address)
                         }
                     }
@@ -618,7 +618,7 @@ Flickable {
 
                     Label {
                         Layout.fillWidth: true
-                        text: "Устройства с доступом"
+                        text: qsTr("Devices with access")
                         font.pointSize: 13
                         font.bold: true
                     }
@@ -637,7 +637,7 @@ Flickable {
                     wrapMode: Text.Wrap
                     opacity: 0.6
                     font.pointSize: 10
-                    text: "Пока никто не подключался. Устройства, которым вы разрешили доступ, подключаются дальше без PIN."
+                    text: qsTr("Nobody has connected yet. Devices you have allowed connect without a PIN from then on.")
                 }
 
                 Repeater {
@@ -674,8 +674,8 @@ Flickable {
                             primary: false
                             implicitHeight: 36
                             font.pointSize: 10
-                            text: "Переименовать"
-                            onClicked: renameDialog.ask("Название устройства", "",
+                            text: qsTr("Rename")
+                            onClicked: renameDialog.ask(qsTr("Name of the device"), "",
                                                         modelData.title,
                                                         function(text) { hostManager.renameClient(modelData.uuid, text) })
                         }
@@ -685,7 +685,7 @@ Flickable {
                             danger: true
                             implicitHeight: 36
                             font.pointSize: 10
-                            text: "Отозвать доступ"
+                            text: qsTr("Revoke access")
                             onClicked: hostManager.unpair(modelData.uuid)
                         }
                     }
@@ -703,14 +703,14 @@ Flickable {
                 spacing: 4
 
                 Label {
-                    text: "Дополнительно"
+                    text: qsTr("More")
                     font.pointSize: 13
                     font.bold: true
                 }
 
                 CheckBox {
                     Layout.fillWidth: true
-                    text: "Принимать подключения сразу после входа в систему"
+                    text: qsTr("Accept connections right after signing in to the system")
                     font.pointSize: 11
                     checked: hostManager.autostart
                     onToggled: hostManager.autostart = checked
@@ -721,8 +721,8 @@ Flickable {
                     wrapMode: Text.Wrap
                     opacity: 0.5
                     font.pointSize: 9
-                    text: "Пока переключатель включён, компьютер доступен и при закрытом окне — в трее остаётся значок BoxoLight. " +
-                          "Для подключения через интернет нужна общая сеть (VPN вроде Tailscale или ZeroTier) либо проброс портов на роутере."
+                    text: qsTr("While the switch is on, the computer is available with the window closed too — the BoxoLight icon stays in the tray. " +
+                          "To connect over the internet you need a shared network (a VPN like Tailscale or ZeroTier) or port forwarding on the router.")
                 }
 
                 BoxoButton {
@@ -731,7 +731,7 @@ Flickable {
                     primary: false
                     implicitHeight: 38
                     font.pointSize: 10
-                    text: "Расширенные настройки трансляции"
+                    text: qsTr("Advanced streaming settings")
                     onClicked: hostManager.openWebUi()
                 }
             }

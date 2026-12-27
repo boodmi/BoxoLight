@@ -70,46 +70,6 @@ public:
     };
     Q_ENUM(UIDisplayMode)
 
-    // New entries must go at the end of the enum
-    // to avoid renumbering existing entries (which
-    // would affect existing user preferences).
-    enum Language
-    {
-        LANG_AUTO,
-        LANG_EN,
-        LANG_FR,
-        LANG_ZH_CN,
-        LANG_DE,
-        LANG_NB_NO,
-        LANG_RU,
-        LANG_ES,
-        LANG_JA,
-        LANG_VI,
-        LANG_TH,
-        LANG_KO,
-        LANG_HU,
-        LANG_NL,
-        LANG_SV,
-        LANG_TR,
-        LANG_UK,
-        LANG_ZH_TW,
-        LANG_PT,
-        LANG_PT_BR,
-        LANG_EL,
-        LANG_IT,
-        LANG_HI,
-        LANG_PL,
-        LANG_CS,
-        LANG_HE,
-        LANG_CKB,
-        LANG_LT,
-        LANG_ET,
-        LANG_BG,
-        LANG_EO,
-        LANG_TA,
-    };
-    Q_ENUM(Language);
-
     enum CaptureSysKeysMode
     {
         CSK_OFF,
@@ -165,9 +125,17 @@ public:
     Q_PROPERTY(bool swapFaceButtons MEMBER swapFaceButtons NOTIFY swapFaceButtonsChanged)
     Q_PROPERTY(bool keepAwake MEMBER keepAwake NOTIFY keepAwakeChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
-    Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
+    Q_PROPERTY(QString uiLanguage READ uiLanguage WRITE setUiLanguage NOTIFY languageChanged)
+    Q_PROPERTY(QString currentLanguage READ currentLanguage NOTIFY languageChanged)
 
     Q_INVOKABLE bool retranslate();
+
+    // The language of the program: "" follows the system, otherwise a code
+    // of one of languages()
+    QString uiLanguage() const;
+    void setUiLanguage(const QString& code);
+    QString currentLanguage() const;
+    Q_INVOKABLE QVariantList languages() const;
 
     // Directly accessible members for preferences
     int width;
@@ -216,7 +184,6 @@ public:
     WindowMode windowMode;
     WindowMode recommendedFullScreenMode;
     UIDisplayMode uiDisplayMode;
-    Language language;
     CaptureSysKeysMode captureSysKeysMode;
     RendererSelection rendererSelection;
 
@@ -267,7 +234,6 @@ signals:
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);
 
-    QString getSuffixFromLanguage(Language lang);
 
     QQmlEngine* m_QmlEngine;
 };

@@ -1,4 +1,5 @@
 #include "hostmanager.h"
+#include "backend/boxolang.h"
 #include "hostconfig.h"
 #include "hostsecurity.h"
 
@@ -89,7 +90,7 @@ void HostManager::start()
 {
     m_StopRequested.invalidate();
     if (!HostConfig::startAgent()) {
-        setState(Failed, "Не удалось запустить фоновый процесс BoxoLight.");
+        setState(Failed, Tr("Could not start the background process of BoxoLight."));
         return;
     }
     m_StartRequested.start();
@@ -116,7 +117,7 @@ void HostManager::refresh()
     for (const HostConfig::LocalAddress& local : localAddresses) {
         QVariantMap entry;
         entry["address"] = local.address;
-        entry["kind"] = local.vpn ? "VPN" : (local.wireless ? "Wi-Fi" : "Локальная сеть");
+        entry["kind"] = local.vpn ? "VPN" : (local.wireless ? "Wi-Fi" : Tr("Local network"));
         addresses.append(entry);
     }
     if (addresses != m_Addresses) {
@@ -142,8 +143,7 @@ void HostManager::refresh()
             setState(NotInstalled);
         }
         else if (m_AgentRunning && !agentError.isEmpty()) {
-            setState(Failed, "Служба трансляции не запускается. Подробности — в файле sunshine.log в папке " +
-                     HostConfig::hostDir());
+            setState(Failed, Tr("The streaming service does not start. The details are in the file sunshine.log in the folder %1").arg(HostConfig::hostDir()));
         }
         else if (m_AgentRunning || starting) {
             setState(Starting);
@@ -235,10 +235,10 @@ void HostManager::requestLists()
             if (status == 401) {
                 if (m_External) {
                     setState(NeedLogin, QSettings().value(SER_EXTUSER).toString().isEmpty() ?
-                                 QString() : "Логин или пароль не подошли.");
+                                 QString() : Tr("The login or the password is wrong."));
                 }
                 else {
-                    setState(Failed, "Служба трансляции не приняла пароль BoxoLight. Выключите и включите переключатель.");
+                    setState(Failed, Tr("The streaming service did not accept the password of BoxoLight. Turn the switch off and on again."));
                 }
                 return;
             }
@@ -330,8 +330,8 @@ void HostManager::submitPin(QString pairingId, QString pin, QString name)
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         bool ok = httpStatus(reply) == 200 &&
                 QJsonDocument::fromJson(reply->readAll()).object()["status"].toBool();
-        emit pinResult(ok, ok ? "Устройство подключено." :
-                                "PIN не подошёл. Проверьте код на экране подключающегося и попробуйте ещё раз.");
+        emit pinResult(ok, ok ? Tr("The device is connected.") :
+                                Tr("Wrong PIN. Check the code on the screen of the connecting device and try again."));
         refresh();
     });
 }
@@ -420,12 +420,12 @@ static QString seenText(qint64 when)
     QDateTime time = QDateTime::fromMSecsSinceEpoch(when);
     qint64 days = time.date().daysTo(QDate::currentDate());
     if (days <= 0) {
-        return "сегодня в " + time.toString("HH:mm");
+        return Tr("today at %1").arg(time.toString("HH:mm"));
     }
     if (days == 1) {
-        return "вчера в " + time.toString("HH:mm");
+        return Tr("yesterday at %1").arg(time.toString("HH:mm"));
     }
-    return QLocale(QLocale::Russian).toString(time.date(), "d MMMM yyyy");
+    return QLocale(BoxoLang::current()).toString(time.date(), "d MMMM yyyy");
 }
 
 void HostManager::readSecurity(const QJsonObject& agent)
@@ -455,7 +455,7 @@ void HostManager::readSecurity(const QJsonObject& agent)
         qint64 seen = (qint64)device["lastSeen"].toDouble();
         QVariantMap map;
         map["fingerprint"] = it.key();
-        map["name"] = device["name"].toString("Устройство");
+        map["name"] = device["name"].toString(Tr("Device"));
         map["user"] = device["user"].toString();
         map["address"] = device["address"].toString();
         map["seen"] = seenText(seen);
@@ -553,7 +553,7 @@ QVariantMap HostManager::newTotp(QString fingerprint)
     QString account = hostName();
     if (!fingerprint.isEmpty()) {
         QJsonObject device = HostSecurity::load()["devices"].toObject()[fingerprint].toObject();
-        account += " (" + device["name"].toString("устройство") + ")";
+        account += " (" + device["name"].toString(Tr("device")) + ")";
     }
 
     QString grouped;

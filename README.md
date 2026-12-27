@@ -5,7 +5,8 @@
 аппаратным кодированием; сервера-посредника нет.
 
 *Remote desktop for Windows, Ubuntu and macOS in a single app: connect to another computer or let others connect to
-yours. Low-latency, hardware-encoded, peer-to-peer. The interface is in Russian.*
+yours. Low-latency, hardware-encoded, peer-to-peer. The interface is in English and Russian; builds are in
+[Releases](https://github.com/boodmi/BoxoLight/releases/latest), and [adding a language](#языки--languages) takes one file.*
 
 ## Возможности
 
@@ -29,6 +30,8 @@ yours. Low-latency, hardware-encoded, peer-to-peer. The interface is in Russian.
 - **Несколько подключений сразу:** каждый рабочий стол открывается в своём окне, главное остаётся свободным.
 - **Работа в фоне:** значок в трее, запуск при входе в систему, компьютер доступен и при закрытом окне.
 - **Автообновление.**
+- **Русский и английский интерфейс.** Язык берётся из системы и меняется в настройках; новый язык — это
+  один файл ([как добавить](#языки--languages)).
 
 ## Установка
 
@@ -50,8 +53,8 @@ yours. Low-latency, hardware-encoded, peer-to-peer. The interface is in Russian.
 Всё равно открыть». Обновление на macOS скачивается само, а ставится перетаскиванием.
 
 Дальше BoxoLight обновляется сам: когда выходит новая версия, в окне появляется кнопка «Обновить».
-Windows при этом спросит разрешение администратора, Ubuntu — пароль. Автоматическую проверку можно
-отключить в настройках.
+Windows при этом спросит разрешение администратора, Ubuntu — пароль. На Windows новая версия ставится в ту
+папку, из которой запущена программа. Автоматическую проверку можно отключить в настройках.
 
 ## Как пользоваться
 
@@ -162,6 +165,29 @@ Windows при этом спросит разрешение администра
 | `app/host/boxotray.*`, `boxoshell.*` | трей, закрытие окна, одно окно на пользователя |
 | `app/streaming/boxobubble.*` | пульт, сообщения и ход передачи поверх картинки |
 | `app/streaming/` | декодирование, вывод, ввод |
+| `app/languages/`, `app/backend/boxolang.*` | переводы интерфейса и их загрузка |
+
+## Языки / Languages
+
+Тексты программы написаны в коде по-английски, каждый другой язык — один файл в
+[`app/languages`](app/languages): `ru.json` — русский. Язык выбирается в «Настройки → Программа → Язык»;
+по умолчанию берётся язык системы, а если для него нет файла — английский.
+
+*The texts are written in English in the code; every other language is one JSON file in
+[`app/languages`](app/languages). To add yours:*
+
+1. Copy `app/languages/ru.json` to `<code>.json` — `de.json`, `pt_BR.json` — or run
+   `scripts/update-languages.py --new de Deutsch` to start from an empty one.
+2. Put the name of the language, as it should appear in the settings, into `"language"`, and translate
+   the right-hand side of every line in `"strings"`. The left-hand side is the English text and stays as it is,
+   and so do `%1`, `%2` and `\n`. A line left empty is shown in English.
+3. To try it without building anything, put the file into a `languages` folder next to `BoxoLight.exe`
+   (`/opt/boxolight/languages` on Ubuntu) and restart BoxoLight: the language appears in the settings.
+4. Open a pull request with the file. Nothing else has to be changed: every file in the folder is built in.
+
+`scripts/update-languages.py` приводит файлы в соответствие с кодом: добавляет новые тексты (с пустым
+переводом), убирает исчезнувшие и показывает, что не переведено; `--check` ничего не меняет и годится для
+проверки перед коммитом. В коде текст оборачивается в `qsTr("...")` (QML), `tr("...")` или `Tr("...")` (C++).
 
 ## Сборка
 
@@ -208,7 +234,8 @@ Qt кладётся внутрь deb (`/opt/boxolight`), остальное (SDL
 `BOXOLIGHT_HOST_PORT` (другой порт, чтобы не мешать основному), `BOXOLIGHT_HOST_DIR`, `BOXOLIGHT_SUNSHINE`,
 `BOXOLIGHT_CLIP_TEST=<папка>` (управление буфером через файлы `cmd`/`out`),
 `BOXOLIGHT_CLIP_CONNECT=<адрес:порт>` + `BOXOLIGHT_CLIP_CERT` (канал буфера без трансляции),
-`BOXOLIGHT_UPDATE_URL` (другой список версий), `BOXOLIGHT_NATIVE_FRAME=1` (системная рамка окна на Linux).
+`BOXOLIGHT_UPDATE_URL` (другой список версий), `BOXOLIGHT_NATIVE_FRAME=1` (системная рамка окна на Linux),
+`BOXOLIGHT_LANGUAGE=<код>` (язык независимо от настроек).
 
 </details>
 

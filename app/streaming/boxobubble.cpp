@@ -210,12 +210,12 @@ void BoxoBubble::buildMenu()
     bool statsShown = m_OverlayManager->isOverlayEnabled(Overlay::OverlayDebug);
     bool linked = m_Clip != nullptr && m_Clip->isUp();
 
-    static const char* const k_QualityNames[] = { "Экономно", "Баланс", "Максимум" };
+    static const char* const k_QualityNames[] = { QT_TR_NOOP("Economy"), QT_TR_NOOP("Balance"), QT_TR_NOOP("Maximum") };
 
     m_Items.clear();
 
     if (m_Page == PageMonitor) {
-        addItem(ActionBack, tr("‹  Назад"));
+        addItem(ActionBack, tr("‹  Back"));
         m_Items.last().keepOpen = true;
 
         int screens = linked ? m_Clip->peerScreens() : 0;
@@ -224,7 +224,7 @@ void BoxoBubble::buildMenu()
             screens = 3;
         }
         for (int i = 0; i < qMin(screens, 12); i++) {
-            addItem(ActionMonitor, tr("Монитор %1").arg(i + 1), QString("Ctrl+Alt+Shift+F%1").arg(i + 1));
+            addItem(ActionMonitor, tr("Monitor %1").arg(i + 1), QString("Ctrl+Alt+Shift+F%1").arg(i + 1));
             m_Items.last().value = i;
             m_Items.last().separatorBefore = i == 0;
         }
@@ -232,13 +232,13 @@ void BoxoBubble::buildMenu()
     }
 
     if (m_Page == PageQuality) {
-        addItem(ActionBack, tr("‹  Назад"));
+        addItem(ActionBack, tr("‹  Back"));
         m_Items.last().keepOpen = true;
 
         int current = qualityPreset();
         for (int i = 0; i < 3; i++) {
             addItem(ActionQuality, tr(k_QualityNames[i]),
-                    tr("%1 Мбит/с").arg(QString::number(qualityBitrate(i) / 1000.0, 'f', 1)),
+                    tr("%1 Mbps").arg(QString::number(qualityBitrate(i) / 1000.0, 'f', 1)),
                     true, i == current);
             m_Items.last().value = i;
             m_Items.last().separatorBefore = i == 0;
@@ -246,28 +246,28 @@ void BoxoBubble::buildMenu()
         return;
     }
 
-    addItem(ActionFullScreen, tr("Полный экран"), "Ctrl+Alt+Shift+X", true, !!(windowFlags & SDL_WINDOW_FULLSCREEN));
-    addItem(ActionMonitorPage, tr("Монитор"), "›");
+    addItem(ActionFullScreen, tr("Full screen"), "Ctrl+Alt+Shift+X", true, !!(windowFlags & SDL_WINDOW_FULLSCREEN));
+    addItem(ActionMonitorPage, tr("Monitor"), "›");
     m_Items.last().keepOpen = true;
-    addItem(ActionSystemKeys, tr("Перехват клавиш"), "Ctrl+Alt+Shift+K", true, m_Input->isSystemKeyCaptureEnabled());
-    addItem(ActionGameMouse, tr("Игровая мышь"), "Ctrl+Alt+Shift+M", true, false);
-    addItem(ActionStats, tr("Статистика"), "Ctrl+Alt+Shift+S", true, statsShown);
+    addItem(ActionSystemKeys, tr("Capture system keys"), "Ctrl+Alt+Shift+K", true, m_Input->isSystemKeyCaptureEnabled());
+    addItem(ActionGameMouse, tr("Gaming mouse"), "Ctrl+Alt+Shift+M", true, false);
+    addItem(ActionStats, tr("Statistics"), "Ctrl+Alt+Shift+S", true, statsShown);
 
-    addItem(ActionPasteText, tr("Вставить текст из буфера"), "Ctrl+Alt+Shift+V");
+    addItem(ActionPasteText, tr("Paste text from the clipboard"), "Ctrl+Alt+Shift+V");
     m_Items.last().separatorBefore = true;
-    addItem(ActionCtrlAltDel, tr("Отправить Ctrl+Alt+Del"));
+    addItem(ActionCtrlAltDel, tr("Send Ctrl+Alt+Del"));
     if (linked) {
-        addItem(ActionLock, tr("Заблокировать экран"));
+        addItem(ActionLock, tr("Lock the screen"));
     }
 
-    addItem(ActionPin, tr("Закрепить пульт"), QString(), true, m_Pinned);
+    addItem(ActionPin, tr("Pin the remote"), QString(), true, m_Pinned);
     m_Items.last().separatorBefore = true;
-    addItem(ActionHide, tr("Скрыть пульт"), HIDE_HINT);
-    addItem(ActionMainWindow, tr("Открыть окно BoxoLight"));
+    addItem(ActionHide, tr("Hide the remote"), HIDE_HINT);
+    addItem(ActionMainWindow, tr("Open the BoxoLight window"));
 
-    addItem(ActionMinimize, tr("Свернуть"), "Ctrl+Alt+Shift+D");
+    addItem(ActionMinimize, tr("Minimize"), "Ctrl+Alt+Shift+D");
     m_Items.last().separatorBefore = true;
-    addItem(ActionDisconnect, tr("Отключиться"), "Ctrl+Alt+Shift+Q");
+    addItem(ActionDisconnect, tr("Disconnect"), "Ctrl+Alt+Shift+Q");
     m_Items.last().destructive = true;
 }
 
@@ -640,7 +640,7 @@ void BoxoBubble::perform(const MenuItem& item)
     case ActionMonitor:
         // The host switches the monitor it shows on Ctrl+Alt+Shift+F<n>
         sendHostKeys({ 0xA2, 0xA4, 0xA0, (short)(0x70 + item.value) });
-        showToast(tr("Монитор %1").arg(item.value + 1), 2500);
+        showToast(tr("Monitor %1").arg(item.value + 1), 2500);
         break;
 
     case ActionQuality:
@@ -666,20 +666,20 @@ void BoxoBubble::perform(const MenuItem& item)
     case ActionLock:
         if (m_Clip != nullptr) {
             m_Clip->sendCommand("lock");
-            showToast(tr("Экран удалённого компьютера заблокирован"), 3000);
+            showToast(tr("The screen of the remote computer is locked"), 3000);
         }
         break;
 
     case ActionPin:
         m_Pinned = !m_Pinned;
         QSettings().setValue(SER_BUBBLE_PINNED, m_Pinned);
-        showToast(m_Pinned ? tr("Пульт закреплён: его нельзя сдвинуть, пока не снимете закрепление") :
-                             tr("Пульт можно перетаскивать"), 3000);
+        showToast(m_Pinned ? tr("The remote is pinned: it cannot be moved until you unpin it") :
+                             tr("The remote can be dragged"), 3000);
         break;
 
     case ActionHide:
         setButtonVisible(false);
-        showToast(tr("Пульт скрыт. Вернуть: %1").arg(HIDE_HINT), 6000);
+        showToast(tr("The remote is hidden. To bring it back: %1").arg(HIDE_HINT), 6000);
         break;
 
     case ActionMainWindow:
@@ -851,7 +851,7 @@ bool BoxoBubble::handleKeyEvent(SDL_KeyboardEvent* event)
         if (event->state == SDL_PRESSED && !event->repeat) {
             bool show = !m_ButtonVisible;
             setButtonVisible(show);
-            showToast(show ? tr("Пульт снова на экране") : tr("Пульт скрыт. Вернуть: %1").arg(HIDE_HINT), show ? 2000 : 6000);
+            showToast(show ? tr("The remote is back on screen") : tr("The remote is hidden. To bring it back: %1").arg(HIDE_HINT), show ? 2000 : 6000);
         }
         return true;
     }
