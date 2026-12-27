@@ -138,6 +138,7 @@ void StreamingPreferences::reload()
     // Before there were presets: "by itself" was the balance, anything else the user's own
     loginName = settings.value("loginname").toString();
     qualityPreset = qBound(0, settings.value("qualitypreset", autoAdjustBitrate ? 1 : 3).toInt(), 3);
+    resolutionMode = qBound(0, settings.value("resolutionmode", (int)RM_FIXED).toInt(), 2);
     enableVsync = settings.value(SER_VSYNC, true).toBool();
     gameOptimizations = settings.value(SER_GAMEOPTS, true).toBool();
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
@@ -210,6 +211,18 @@ void StreamingPreferences::reload()
     }
 }
 
+int StreamingPreferences::presetBitrate(int preset, int width, int height, int fps, bool yuv444)
+{
+    int kbps = getDefaultBitrate(width, height, fps, yuv444);
+    if (preset == 0) {
+        kbps = qMax(1000, kbps / 3);
+    }
+    else if (preset == 2) {
+        kbps = qMin(150000, kbps * 5 / 2);
+    }
+    return qMax(500, (kbps + 250) / 500 * 500);
+}
+
 bool StreamingPreferences::retranslate()
 {
     BoxoLang::apply();
@@ -260,6 +273,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_UNLOCK_BITRATE, unlockBitrate);
     settings.setValue(SER_AUTOADJUSTBITRATE, autoAdjustBitrate);
     settings.setValue("qualitypreset", qualityPreset);
+    settings.setValue("resolutionmode", resolutionMode);
     settings.setValue("loginname", loginName.simplified().left(40));
     settings.setValue(SER_VSYNC, enableVsync);
     settings.setValue(SER_GAMEOPTS, gameOptimizations);

@@ -56,6 +56,8 @@ struct ClipFetchState
 
     // What the host told about itself (client side)
     int peerScreens = 0;
+    QSize peerScreen;       // pixels of its main screen
+    int peerPrivacy = -1;   // the privacy mode: -1 it has none, 0 off, 1 on
 };
 
 // Network side. Lives in its own thread.
@@ -235,6 +237,7 @@ public:
     void startClient(QString host, int port, QByteArray certPem, QByteArray keyPem, QByteArray serverCertPem);
 
     bool isUp() const { return m_Up; }
+    QJsonObject m_HostInfo;
 
     // Server side: answer to forgetRequested()
     void finishForget(quint64 id);
@@ -254,6 +257,12 @@ public:
     void sendCommand(QString command);
     // Client side: how many screens the host has (0 - not known)
     int peerScreens();
+    QSize peerScreen();
+    int peerPrivacy();
+
+    // Host side: more to tell the one who connects, besides the number of
+    // screens. Sent right away if somebody is connected.
+    void setHostInfo(QJsonObject info);
 
     // Is a file transfer going on, and how far is it (0..1, or -1 if unknown)
     bool transfer(QString& text, double& fraction);

@@ -183,6 +183,8 @@ SOURCES += \
     streaming/boxobubble.cpp \
     host/hostconfig.cpp \
     host/hostsecurity.cpp \
+    host/hostjournal.cpp \
+    host/curtain.cpp \
     host/authclient.cpp \
     host/hostagent.cpp \
     host/hostmanager.cpp \
@@ -239,6 +241,8 @@ HEADERS += \
     streaming/boxobubble.h \
     host/hostconfig.h \
     host/hostsecurity.h \
+    host/hostjournal.h \
+    host/curtain.h \
     host/authclient.h \
     host/hostagent.h \
     host/hostmanager.h \

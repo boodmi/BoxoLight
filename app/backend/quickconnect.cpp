@@ -1,4 +1,8 @@
 #include "quickconnect.h"
+#include "host/hostjournal.h"
+
+#include <QDateTime>
+#include <QJsonObject>
 #include "computermanager.h"
 #include "computerseeker.h"
 #include "settings/streamingpreferences.h"
@@ -240,6 +244,15 @@ void QuickConnect::fail(QString text)
     if (wasSeeking && m_Manager) {
         // The seeker started polling and will not stop it on its own now
         m_Manager->stopPollingAsync();
+    }
+
+    if (!m_Address.isEmpty()) {
+        QJsonObject entry;
+        entry["name"] = m_HostName.isEmpty() ? m_Address : m_HostName;
+        entry["address"] = m_Address;
+        entry["result"] = "failed";
+        entry["text"] = text.section('\n', 0, 0);
+        HostJournal::add(HostJournal::outgoingPath(), entry);
     }
 
     m_Computer.reset();
@@ -766,6 +779,34 @@ bool QuickConnect::tryLaunch()
     setState(Idle);
 
     Session* session = new Session(computer, app, StreamingPreferences::get());
+
+    // The journal: it counts as a connection once the picture has come.
+    // No receiver object: these run wherever the session says so, the window
+    // may be on its way out by then.
+    QJsonObject entry;
+    entry["name"] = m_HostName.isEmpty() ? m_Address : m_HostName;
+    entry["address"] = m_Address;
+    entry["result"] = "failed";
+    QString journalId = HostJournal::add(HostJournal::outgoingPath(), entry);
+    connect(session, &Session::connectionStarted, [journalId]() {
+        HostJournal::update(HostJournal::outgoingPath(), journalId, [](QJsonObject& entry) {
+            entry["result"] = "session";
+            entry["start"] = (double)QDateTime::currentMSecsSinceEpoch();
+        });
+    });
+    connect(session, &Session::displayLaunchError, [journalId](QString text) {
+        HostJournal::update(HostJournal::outgoingPath(), journalId, [text](QJsonObject& entry) {
+            entry["text"] = text.section('\n', 0, 0);
+        });
+    });
+    connect(session, &Session::sessionFinished, [journalId](int) {
+        HostJournal::update(HostJournal::outgoingPath(), journalId, [](QJsonObject& entry) {
+            if (entry["result"].toString() == "session" && !entry.contains("end")) {
+                entry["end"] = (double)QDateTime::currentMSecsSinceEpoch();
+            }
+        });
+    });
+
     emit sessionCreated(app.name, session, isResume);
     return true;
 }

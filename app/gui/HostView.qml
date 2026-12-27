@@ -499,7 +499,7 @@ Flickable {
                         font.pointSize: 10
                         text: qsTr("Trusted devices and passwords")
                         onClicked: {
-                            window.settingsSection = 3
+                            window.settingsSection = 6
                             window.showPage("settings")
                         }
                     }

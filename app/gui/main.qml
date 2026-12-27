@@ -283,7 +283,8 @@ ApplicationWindow {
         bottomLeftRadius: window.cornerRadius
 
         readonly property string page: stackView.currentItem instanceof SettingsView ? "settings" :
-                                       (stackView.currentItem instanceof HostView ? "host" : "connect")
+                                       (stackView.currentItem instanceof HostView ? "host" :
+                                       (stackView.currentItem instanceof JournalView ? "journal" : "connect"))
 
         Rectangle {
             anchors.right: parent.right
@@ -325,6 +326,13 @@ ApplicationWindow {
                 selected: toolBar.page === "host"
                 badge: (hostManager.external && hostManager.pendingPairings.length > 0) || hostManager.sessionActive
                 onClicked: showPage("host")
+            }
+
+            NavButton {
+                text: qsTr("Journal")
+                iconSource: "qrc:/res/nav_journal.svg"
+                selected: toolBar.page === "journal"
+                onClicked: showPage("journal")
             }
 
             NavButton {
@@ -394,27 +402,8 @@ ApplicationWindow {
         font.bold: true
     }
 
-    // The sections of the settings
+    // The category of the settings that is open
     property int settingsSection: 0
-
-    Row {
-        visible: pageTitle.visible
-        anchors.left: pageTitle.right
-        anchors.leftMargin: 26
-        anchors.verticalCenter: pageTitle.verticalCenter
-        spacing: 6
-
-        Repeater {
-            model: Qt.platform.os === "osx" ? [qsTr("Picture"), qsTr("Sound and input"), qsTr("Program")]
-                                            : [qsTr("Picture"), qsTr("Sound and input"), qsTr("Program"), qsTr("Security")]
-
-            TabChip {
-                text: modelData
-                selected: window.settingsSection === index
-                onClicked: window.settingsSection = index
-            }
-        }
-    }
 
     // --- Our own window frame (Linux) ---
     Rectangle {
@@ -865,6 +854,9 @@ ApplicationWindow {
         }
         if (page === "host") {
             stackView.push("qrc:/gui/HostView.qml")
+        }
+        else if (page === "journal") {
+            stackView.push("qrc:/gui/JournalView.qml")
         }
         else if (page === "settings") {
             stackView.push("qrc:/gui/SettingsView.qml")

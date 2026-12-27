@@ -4,6 +4,14 @@
         <file>gui/PcView.qml</file>
         <file>gui/ConnectView.qml</file>
         <file>gui/HostView.qml</file>
+        <file>gui/JournalView.qml</file>
+        <file>gui/SettingRow.qml</file>
+        <file>gui/BoxoSwitch.qml</file>
+        <file>gui/BoxoCombo.qml</file>
+        <file>gui/SettingsGroup.qml</file>
+        <file>gui/SettingToggle.qml</file>
+        <file>gui/SettingChoice.qml</file>
+        <file>gui/SettingSlider.qml</file>
         <file>gui/BoxoCard.qml</file>
         <file>gui/BoxoButton.qml</file>
         <file>gui/SettingsCard.qml</file>

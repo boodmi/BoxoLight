@@ -57,6 +57,7 @@ private:
         ActionFullScreen,
         ActionMonitorPage,
         ActionQualityPage,
+        ActionResolutionPage,
         ActionSystemKeys,
         ActionGameMouse,
         ActionStats,
@@ -71,12 +72,15 @@ private:
         ActionBack,
         ActionMonitor,   // + value
         ActionQuality,   // + value
+        ActionResolution, // + value
+        ActionPrivacy,
     };
 
     enum Page {
         PageMain,
         PageMonitor,
         PageQuality,
+        PageResolution,
     };
 
     struct MenuItem {
@@ -106,8 +110,6 @@ private:
     void savePosition();
     void setButtonVisible(bool visible);
     void sendHostKeys(const QVector<short>& keys);
-    int qualityPreset() const;
-    int qualityBitrate(int preset) const;
     void addItem(Action action, const QString& text, const QString& hint = QString(),
                  bool checkable = false, bool checked = false);
 

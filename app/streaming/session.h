@@ -145,6 +145,10 @@ signals:
 private:
     void exec();
 
+    // BoxoLight: the size of the screen on the other side, if it has told it
+    // (for the picture "as on the other computer")
+    void setHostScreen(QSize size) { m_HostScreen = size; }
+
     void handleConnectionTerminated(int errorCode);
 
     void dispatchDeferredCleanup();
@@ -260,6 +264,17 @@ private:
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
     int m_TerminationErrorCode;
+
+    // BoxoLight: the picture can be asked anew - another size, another
+    // bitrate - without closing the window
+    QSize m_HostScreen;
+    QSize m_AskedSize;          // what the stream was last asked to be
+    int m_AskedBitrate = 0;
+    bool m_QuietRestart = false;
+
+    QSize wantedStreamSize(QSize windowPixels) const;
+    int wantedBitrate(QSize size) const;
+    bool restartStream(QSize size, int bitrateKbps);
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;

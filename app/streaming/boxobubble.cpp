@@ -177,40 +177,13 @@ void BoxoBubble::addItem(Action action, const QString& text, const QString& hint
     m_Items.append(item);
 }
 
-// 0 - saves traffic, 1 - what BoxoLight picks itself, 2 - the best picture
-int BoxoBubble::qualityPreset() const
-{
-    int balanced = qualityBitrate(1);
-    if (m_Preferences->bitrateKbps < balanced * 6 / 10) {
-        return 0;
-    }
-    if (m_Preferences->bitrateKbps > balanced * 15 / 10) {
-        return 2;
-    }
-    return 1;
-}
-
-int BoxoBubble::qualityBitrate(int preset) const
-{
-    int balanced = StreamingPreferences::getDefaultBitrate(m_Preferences->width, m_Preferences->height,
-                                                           m_Preferences->fps, m_Preferences->enableYUV444);
-    switch (preset) {
-    case 0:
-        return qMax(1000, balanced / 3);
-    case 2:
-        return qMin(150000, balanced * 5 / 2);
-    default:
-        return balanced;
-    }
-}
-
 void BoxoBubble::buildMenu()
 {
     Uint32 windowFlags = SDL_GetWindowFlags(m_Window);
     bool statsShown = m_OverlayManager->isOverlayEnabled(Overlay::OverlayDebug);
     bool linked = m_Clip != nullptr && m_Clip->isUp();
 
-    static const char* const k_QualityNames[] = { QT_TR_NOOP("Economy"), QT_TR_NOOP("Balance"), QT_TR_NOOP("Maximum") };
+    static const char* const k_QualityNames[] = { QT_TR_NOOP("Performance"), QT_TR_NOOP("Balance"), QT_TR_NOOP("Quality") };
 
     m_Items.clear();
 
@@ -235,19 +208,44 @@ void BoxoBubble::buildMenu()
         addItem(ActionBack, tr("‹  Back"));
         m_Items.last().keepOpen = true;
 
-        int current = qualityPreset();
         for (int i = 0; i < 3; i++) {
-            addItem(ActionQuality, tr(k_QualityNames[i]),
-                    tr("%1 Mbps").arg(QString::number(qualityBitrate(i) / 1000.0, 'f', 1)),
-                    true, i == current);
+            addItem(ActionQuality, tr(k_QualityNames[i]), QString(), true, i == m_Preferences->qualityPreset);
             m_Items.last().value = i;
             m_Items.last().separatorBefore = i == 0;
         }
+        if (m_Preferences->qualityPreset >= 3) {
+            // The user's own number from the settings
+            addItem(ActionQuality, tr("Custom"),
+                    tr("%1 Mbps").arg(QString::number(m_Preferences->bitrateKbps / 1000.0, 'f', 1)), true, true);
+            m_Items.last().value = 3;
+        }
+        return;
+    }
+
+    if (m_Page == PageResolution) {
+        addItem(ActionBack, tr("‹  Back"));
+        m_Items.last().keepOpen = true;
+
+        addItem(ActionResolution, tr("As the window"), QString(), true,
+                m_Preferences->resolutionMode == StreamingPreferences::RM_WINDOW);
+        m_Items.last().value = StreamingPreferences::RM_WINDOW;
+        m_Items.last().separatorBefore = true;
+        addItem(ActionResolution, tr("As on that computer"), QString(), true,
+                m_Preferences->resolutionMode == StreamingPreferences::RM_HOST);
+        m_Items.last().value = StreamingPreferences::RM_HOST;
+        addItem(ActionResolution, tr("From the settings"),
+                QString("%1×%2").arg(m_Preferences->width).arg(m_Preferences->height), true,
+                m_Preferences->resolutionMode == StreamingPreferences::RM_FIXED);
+        m_Items.last().value = StreamingPreferences::RM_FIXED;
         return;
     }
 
     addItem(ActionFullScreen, tr("Full screen"), "Ctrl+Alt+Shift+X", true, !!(windowFlags & SDL_WINDOW_FULLSCREEN));
     addItem(ActionMonitorPage, tr("Monitor"), "›");
+    m_Items.last().keepOpen = true;
+    addItem(ActionQualityPage, tr("Quality"), "›");
+    m_Items.last().keepOpen = true;
+    addItem(ActionResolutionPage, tr("Resolution"), "›");
     m_Items.last().keepOpen = true;
     addItem(ActionSystemKeys, tr("Capture system keys"), "Ctrl+Alt+Shift+K", true, m_Input->isSystemKeyCaptureEnabled());
     addItem(ActionGameMouse, tr("Gaming mouse"), "Ctrl+Alt+Shift+M", true, false);
@@ -258,6 +256,10 @@ void BoxoBubble::buildMenu()
     addItem(ActionCtrlAltDel, tr("Send Ctrl+Alt+Del"));
     if (linked) {
         addItem(ActionLock, tr("Lock the screen"));
+    }
+    if (linked && m_Clip->peerPrivacy() >= 0) {
+        // The screen there shows a notice, its keyboard and mouse are ignored
+        addItem(ActionPrivacy, tr("Privacy mode"), QString(), true, m_Clip->peerPrivacy() > 0);
     }
 
     addItem(ActionPin, tr("Pin the remote"), QString(), true, m_Pinned);
@@ -633,6 +635,9 @@ void BoxoBubble::perform(const MenuItem& item)
     case ActionQualityPage:
         m_Page = PageQuality;
         break;
+    case ActionResolutionPage:
+        m_Page = PageResolution;
+        break;
     case ActionBack:
         m_Page = PageMain;
         break;
@@ -644,18 +649,29 @@ void BoxoBubble::perform(const MenuItem& item)
         break;
 
     case ActionQuality:
-        if (item.value != qualityPreset() && !m_ReconnectAddress.isEmpty()) {
-            // The bitrate is fixed when the stream starts, so start it again
-            m_Preferences->bitrateKbps = qualityBitrate(item.value);
+        // The stream takes the new bitrate in a moment, in this same window (Session::exec)
+        if (item.value < 3 && item.value != m_Preferences->qualityPreset) {
+            m_Preferences->qualityPreset = item.value;
+            m_Preferences->autoAdjustBitrate = true;
+            m_Preferences->bitrateKbps = StreamingPreferences::presetBitrate(item.value, m_Preferences->width, m_Preferences->height,
+                                                                             m_Preferences->fps, m_Preferences->enableYUV444);
             m_Preferences->save();
-            // The host takes the access away the moment a session ends; this
-            // one comes right back, so it is asked to hold the door
-            if (m_Clip != nullptr) {
-                m_Clip->sendCommand("reconnect");
-            }
-            if (BoxoShell::startSession(m_ReconnectAddress, 2500)) {
-                m_Input->performSpecialKeyCombo(SdlInputHandler::KeyComboQuit);
-            }
+        }
+        break;
+
+    case ActionResolution:
+        if (item.value != m_Preferences->resolutionMode) {
+            m_Preferences->resolutionMode = item.value;
+            m_Preferences->save();
+        }
+        break;
+
+    case ActionPrivacy:
+        if (m_Clip != nullptr) {
+            bool on = m_Clip->peerPrivacy() > 0;
+            m_Clip->sendCommand(on ? "privacy off" : "privacy on");
+            showToast(on ? tr("Privacy mode is off: the screen there shows the desktop again") :
+                           tr("Privacy mode: the screen there is hidden, its keyboard and mouse are off"), 4000);
         }
         break;
 

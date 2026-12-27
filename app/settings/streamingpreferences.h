@@ -13,6 +13,10 @@ public:
     Q_INVOKABLE static int
     getDefaultBitrate(int width, int height, int fps, bool yuv444);
 
+    // The bitrate of a quality preset (0 performance, 1 balance, 2 quality)
+    // for a picture of this size
+    Q_INVOKABLE static int presetBitrate(int preset, int width, int height, int fps, bool yuv444);
+
     Q_INVOKABLE void save();
 
     void reload();
@@ -86,6 +90,7 @@ public:
     Q_PROPERTY(bool autoAdjustBitrate MEMBER autoAdjustBitrate NOTIFY autoAdjustBitrateChanged)
     // BoxoLight: 0 performance, 1 balance, 2 quality, 3 the bitrate the user has set
     Q_PROPERTY(int qualityPreset MEMBER qualityPreset NOTIFY qualityPresetChanged)
+    Q_PROPERTY(int resolutionMode MEMBER resolutionMode NOTIFY resolutionModeChanged)
     // BoxoLight: how the user is called on the computers they connect to (empty: the name of the system account)
     Q_PROPERTY(QString loginName MEMBER loginName NOTIFY loginNameChanged)
     Q_PROPERTY(bool enableVsync MEMBER enableVsync NOTIFY enableVsyncChanged)
@@ -145,6 +150,10 @@ public:
     bool unlockBitrate;
     bool autoAdjustBitrate;
     int qualityPreset;
+    // What picture size is asked from the other computer
+    enum ResolutionMode { RM_FIXED = 0, RM_WINDOW = 1, RM_HOST = 2 };
+    Q_ENUM(ResolutionMode)
+    int resolutionMode;
     QString loginName;
     bool enableVsync;
     bool gameOptimizations;
@@ -193,6 +202,7 @@ signals:
     void unlockBitrateChanged();
     void autoAdjustBitrateChanged();
     void qualityPresetChanged();
+    void resolutionModeChanged();
     void loginNameChanged();
     void enableVsyncChanged();
     void gameOptimizationsChanged();

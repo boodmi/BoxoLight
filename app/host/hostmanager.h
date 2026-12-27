@@ -52,6 +52,10 @@ public:
     Q_PROPERTY(bool securityLocked READ sessionActive NOTIFY securityChanged)
     Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY securityChanged)
     Q_PROPERTY(bool hasTotp READ hasTotp NOTIFY securityChanged)
+    // The privacy mode: whether this computer can do it, and whether the
+    // one who is connected may turn it on
+    Q_PROPERTY(bool privacySupported READ privacySupported CONSTANT)
+    Q_PROPERTY(bool privacyAllowed READ privacyAllowed NOTIFY securityChanged)
     // {fingerprint, name, user, address, seen, trusted, policy, hasPassword, hasTotp}
     Q_PROPERTY(QVariantList trustedDevices READ trustedDevices NOTIFY securityChanged)
     Q_PROPERTY(QVariantList recentDevices READ recentDevices NOTIFY securityChanged)
@@ -90,6 +94,9 @@ public:
     bool sessionActive() const { return !m_Session.isEmpty(); }
     bool hasPassword() const { return m_HasPassword; }
     bool hasTotp() const { return m_HasTotp; }
+    bool privacySupported() const;
+    bool privacyAllowed() const { return m_PrivacyAllowed; }
+    Q_INVOKABLE bool setPrivacyAllowed(bool allowed);
     QVariantList trustedDevices() const { return m_Trusted; }
     QVariantList recentDevices() const { return m_Recent; }
 
@@ -106,6 +113,10 @@ public:
     Q_INVOKABLE bool forgetDevice(QString fingerprint);
     // Ends the session of whoever is connected
     Q_INVOKABLE void disconnectSession();
+
+    // The journal of connections: to this computer (incoming) or from it
+    Q_INVOKABLE QVariantList journal(bool incoming);
+    Q_INVOKABLE void clearJournal(bool incoming);
 
 signals:
     void changed();
@@ -135,6 +146,7 @@ private:
     QVariantList m_Clients;
     QVariantMap m_Session;
     bool m_HasPassword = false;
+    bool m_PrivacyAllowed = false;
     bool m_HasTotp = false;
     QVariantList m_Trusted;
     QVariantList m_Recent;

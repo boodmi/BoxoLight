@@ -247,6 +247,26 @@ Item {
             }
         }
 
+        // --- The privacy mode ---
+        SettingsGroup {
+            visible: hostManager.privacySupported
+            heading: qsTr("Privacy mode")
+
+            SettingToggle {
+                enabled: !security.locked
+                title: qsTr("Allow the one who is connected to hide the screen")
+                description: qsTr("From the remote they can cover this screen with a picture \"This computer is being controlled through BoxoLight\" " +
+                                  "and turn off the local keyboard and mouse, so that nobody near the computer sees or disturbs the work. " +
+                                  "It ends with the session. To take the control back at the computer, hold Esc for 5 seconds.")
+                on: hostManager.privacyAllowed
+                onChanged: function(on) {
+                    if (!hostManager.setPrivacyAllowed(on)) {
+                        security.failed()
+                    }
+                }
+            }
+        }
+
         // --- Trusted ---
         BoxoCard {
             width: parent.width

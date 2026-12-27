@@ -790,6 +790,8 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
         if (!m_IsServer) {
             QMutexLocker lock(&m_Fetch->mutex);
             m_Fetch->peerScreens = header["screens"].toInt();
+            m_Fetch->peerScreen = QSize(header["width"].toInt(), header["height"].toInt());
+            m_Fetch->peerPrivacy = header.contains("privacy") ? (header["privacy"].toBool() ? 1 : 0) : -1;
         }
     }
     else if (type == "fstart") {
@@ -1519,7 +1521,7 @@ void ClipLink::onLinkChanged(bool up)
         m_LastImage = QImage();
 
         if (m_IsServer) {
-            QJsonObject info;
+            QJsonObject info = m_HostInfo;
             info["screens"] = (int)QGuiApplication::screens().size();
             QMetaObject::invokeMethod(m_Worker, "sendInfo", Qt::QueuedConnection, Q_ARG(QJsonObject, info));
         }
@@ -1527,6 +1529,8 @@ void ClipLink::onLinkChanged(bool up)
     else {
         QMutexLocker lock(&m_Fetch.mutex);
         m_Fetch.peerScreens = 0;
+        m_Fetch.peerScreen = QSize();
+        m_Fetch.peerPrivacy = -1;
         m_Fetch.sendActive = false;
         m_Fetch.dropActive = false;
     }
@@ -1546,6 +1550,30 @@ int ClipLink::peerScreens()
 {
     QMutexLocker lock(&m_Fetch.mutex);
     return m_Fetch.peerScreens;
+}
+
+QSize ClipLink::peerScreen()
+{
+    QMutexLocker lock(&m_Fetch.mutex);
+    return m_Fetch.peerScreen.width() > 0 && m_Fetch.peerScreen.height() > 0 ? m_Fetch.peerScreen : QSize();
+}
+
+int ClipLink::peerPrivacy()
+{
+    QMutexLocker lock(&m_Fetch.mutex);
+    return m_Fetch.peerPrivacy;
+}
+
+void ClipLink::setHostInfo(QJsonObject info)
+{
+    if (info == m_HostInfo) {
+        return;
+    }
+    m_HostInfo = info;
+    if (m_Up && m_IsServer && m_Worker != nullptr) {
+        info["screens"] = (int)QGuiApplication::screens().size();
+        QMetaObject::invokeMethod(m_Worker, "sendInfo", Qt::QueuedConnection, Q_ARG(QJsonObject, info));
+    }
 }
 
 bool ClipLink::transfer(QString& text, double& fraction)

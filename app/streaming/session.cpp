@@ -5,6 +5,8 @@
 #include "backend/richpresencemanager.h"
 #include "streaming/boxobubble.h"
 #include <QElapsedTimer>
+#include <QScreen>
+#include <QSettings>
 #include "host/clipsync.h"
 #include "host/hostconfig.h"
 #include "backend/identitymanager.h"
@@ -97,11 +99,20 @@ void Session::clStageStarting(int stage)
     // We know this is called on the same thread as LiStartConnection()
     // which happens to be the main thread, so it's cool to interact
     // with the GUI in these callbacks.
+    if (s_ActiveSession->m_QuietRestart) {
+        return;
+    }
     emit s_ActiveSession->stageStarting(QString::fromLocal8Bit(LiGetStageName(stage)));
 }
 
 void Session::clStageFailed(int stage, int errorCode)
 {
+    if (s_ActiveSession->m_QuietRestart) {
+        // A restart in the window tries again on its own
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Restart: stage %s failed: %d", LiGetStageName(stage), errorCode);
+        return;
+    }
+
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
@@ -695,6 +706,27 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.width = m_Preferences->width;
     m_StreamConfig.height = m_Preferences->height;
 
+    // BoxoLight: the picture may follow the window or the screen of the other side
+    {
+        // The screen of that computer, as it told last time
+        m_HostScreen = QSettings().value("hostscreen/" + m_Computer->activeAddress.address()).toSize();
+
+        QSize windowPixels;
+        if (m_Preferences->resolutionMode == StreamingPreferences::RM_WINDOW) {
+            QScreen* screen = qtWindow != nullptr ? qtWindow->screen() : nullptr;
+            if (m_IsFullScreen && screen != nullptr) {
+                windowPixels = screen->size() * screen->devicePixelRatio();
+            }
+            else {
+                // The size the window had last time
+                windowPixels = QSettings().value("sessionwindowsize", QSize(1280, 720)).toSize();
+            }
+        }
+        m_AskedSize = wantedStreamSize(windowPixels);
+        m_StreamConfig.width = m_AskedSize.width();
+        m_StreamConfig.height = m_AskedSize.height();
+    }
+
     int x, y, width, height;
     getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
 
@@ -717,7 +749,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_VideoCallbacks.setup = drSetup;
 
     m_StreamConfig.fps = m_Preferences->fps;
-    m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
+    m_AskedBitrate = wantedBitrate(m_AskedSize);
+    m_StreamConfig.bitrate = m_AskedBitrate;
 
 #ifndef STEAM_LINK
     // Opt-in to all encryption features if we detect that the platform
@@ -1716,10 +1749,14 @@ bool Session::startConnectionAsync()
                       !m_Preferences->multiController,
                       rtspSessionUrl);
     } catch (const GfeHttpResponseException& e) {
-        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+        if (!m_QuietRestart) {
+            emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+        }
         return false;
     } catch (const QtNetworkReplyException& e) {
-        emit displayLaunchError(e.toQString());
+        if (!m_QuietRestart) {
+            emit displayLaunchError(e.toQString());
+        }
         return false;
     }
 
@@ -1809,7 +1846,119 @@ bool Session::startConnectionAsync()
         return false;
     }
 
-    emit connectionStarted();
+    if (!m_QuietRestart) {
+        emit connectionStarted();
+    }
+    return true;
+}
+
+// --- BoxoLight: the size and the bitrate of the picture ---
+
+// What an encoder and a decoder take without surprises
+static QSize streamableSize(QSize size)
+{
+    double w = size.width(), h = size.height();
+    if (w < 1 || h < 1) {
+        return QSize();
+    }
+    double down = qMin(1.0, qMin(3840.0 / w, 2160.0 / h));
+    double up = qMax(1.0, qMax(640.0 / w, 360.0 / h));
+    w *= down * up;
+    h *= down * up;
+    return QSize(qBound(640, (int)w & ~7, 3840), qBound(360, (int)h & ~7, 2160));
+}
+
+QSize Session::wantedStreamSize(QSize windowPixels) const
+{
+    QSize fixed(m_Preferences->width, m_Preferences->height);
+    switch (m_Preferences->resolutionMode) {
+    case StreamingPreferences::RM_WINDOW:
+    {
+        QSize size = streamableSize(windowPixels);
+        return size.isValid() ? size : fixed;
+    }
+    case StreamingPreferences::RM_HOST:
+    {
+        QSize size = streamableSize(m_HostScreen);
+        return size.isValid() ? size : fixed;
+    }
+    default:
+        return fixed;
+    }
+}
+
+int Session::wantedBitrate(QSize size) const
+{
+    if (m_Preferences->qualityPreset < 3) {
+        return StreamingPreferences::presetBitrate(m_Preferences->qualityPreset, size.width(), size.height(),
+                                                   m_Preferences->fps, m_Preferences->enableYUV444);
+    }
+    return m_Preferences->bitrateKbps;
+}
+
+static int dropTerminations(void*, SDL_Event* event)
+{
+    return !(event->type == SDL_USEREVENT && event->user.code == SDL_CODE_CONNECTION_TERMINATED);
+}
+
+// Stops the stream and asks for it again with other numbers. The window, the
+// input and the channel of the clipboard stay, so the other side sees the
+// same session; the picture is gone for a couple of seconds.
+bool Session::restartStream(QSize size, int bitrateKbps)
+{
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Restarting the stream: %dx%d, %d kbps",
+                size.width(), size.height(), bitrateKbps);
+
+    // The decoder may only live between the start and the stop of a connection
+    SDL_LockMutex(m_DecoderLock);
+    delete m_VideoDecoder;
+    m_VideoDecoder = nullptr;
+    SDL_UnlockMutex(m_DecoderLock);
+
+    m_QuietRestart = true;
+    LiStopConnection();
+
+    m_StreamConfig.width = size.width();
+    m_StreamConfig.height = size.height();
+    m_StreamConfig.bitrate = bitrateKbps;
+    m_AskedSize = size;
+    m_AskedBitrate = bitrateKbps;
+    m_InputHandler->setStreamSize(size.width(), size.height());
+
+    // The desktop is still running there, so it is resumed
+    {
+        QWriteLocker lock(&m_Computer->lock);
+        m_Computer->currentGameId = m_App.id;
+    }
+
+    bool ok = false;
+    for (int attempt = 0; attempt < 5 && !ok; attempt++) {
+        // The other side needs a moment to let the old stream go: until then
+        // it says it is busy
+        SDL_Delay(attempt == 0 ? 600 : 1200);
+        if (attempt == 3) {
+            // Maybe it has closed the desktop in the meantime
+            QWriteLocker lock(&m_Computer->lock);
+            m_Computer->currentGameId = 0;
+        }
+        ok = startConnectionAsync();
+    }
+    m_QuietRestart = false;
+
+    // Whatever the old stream said while going down is not about the new one
+    SDL_PumpEvents();
+    SDL_FilterEvents(dropTerminations, nullptr);
+
+    if (!ok) {
+        m_UnexpectedTermination = true;
+        emit displayLaunchError(tr("The picture could not be started again with the new settings."));
+        return false;
+    }
+
+    // The loop makes a decoder for the new stream
+    SDL_Event event = {};
+    event.type = SDL_RENDER_DEVICE_RESET;
+    SDL_PushEvent(&event);
     return true;
 }
 
@@ -2126,6 +2275,9 @@ void Session::exec()
     std::unique_ptr<BoxoBubble> bubble = std::make_unique<BoxoBubble>(m_Window, m_InputHandler, &m_OverlayManager,
                                                                       m_Preferences, clip.get(), reconnectAddress);
     QStringList droppedFiles;
+    QElapsedTimer streamChangeTimer;
+    QSize pendingSize;
+    int pendingBitrate = 0;
     QElapsedTimer bubbleTickTimer;
     bubbleTickTimer.start();
     if (clip) {
@@ -2166,6 +2318,48 @@ void Session::exec()
         if (bubbleTickTimer.elapsed() >= 200) {
             bubbleTickTimer.restart();
             bubble->tick();
+
+            // BoxoLight: the picture follows the window, the screen of the
+            // other side and what is picked in the menu of the remote. A
+            // change has to hold still for a moment: a window being dragged
+            // by its edge goes through many sizes.
+            if (clip && clip->peerScreen().isValid() && clip->peerScreen() != m_HostScreen) {
+                m_HostScreen = clip->peerScreen();
+                QSettings().setValue("hostscreen/" + m_Computer->activeAddress.address(), m_HostScreen);
+            }
+            if (!(SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED)) {
+                int pixelsWide = 0, pixelsHigh = 0;
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+                SDL_GetWindowSizeInPixels(m_Window, &pixelsWide, &pixelsHigh);
+#else
+                SDL_GetWindowSize(m_Window, &pixelsWide, &pixelsHigh);
+#endif
+                QSize wanted = wantedStreamSize(QSize(pixelsWide, pixelsHigh));
+                if (m_Preferences->resolutionMode == StreamingPreferences::RM_WINDOW &&
+                        qAbs(wanted.width() - m_AskedSize.width()) < 16 &&
+                        qAbs(wanted.height() - m_AskedSize.height()) < 16) {
+                    // Not worth a restart
+                    wanted = m_AskedSize;
+                }
+                int wantedKbps = wantedBitrate(wanted);
+
+                if (wanted == m_AskedSize && wantedKbps == m_AskedBitrate) {
+                    streamChangeTimer.invalidate();
+                }
+                else if (!streamChangeTimer.isValid() || wanted != pendingSize || wantedKbps != pendingBitrate) {
+                    pendingSize = wanted;
+                    pendingBitrate = wantedKbps;
+                    streamChangeTimer.start();
+                }
+                else if (streamChangeTimer.elapsed() >= (wanted != m_AskedSize ? 900 : 150)) {
+                    streamChangeTimer.invalidate();
+                    if (!restartStream(wanted, wantedKbps)) {
+                        goto DispatchDeferredCleanup;
+                    }
+                    bubble->showToast(tr("Picture: %1×%2, %3 Mbps").arg(wanted.width()).arg(wanted.height())
+                                      .arg(QString::number(wantedKbps / 1000.0, 'f', 1)), 3000);
+                }
+            }
         }
         if (!SDL_WaitEventTimeout(&event, eventWaitMs)) {
             presence.runCallbacks();
@@ -2562,6 +2756,19 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    // The next window starts with a picture of this size ("as the window")
+    if (m_Window != nullptr && !(SDL_GetWindowFlags(m_Window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED))) {
+        int pixelsWide = 0, pixelsHigh = 0;
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+        SDL_GetWindowSizeInPixels(m_Window, &pixelsWide, &pixelsHigh);
+#else
+        SDL_GetWindowSize(m_Window, &pixelsWide, &pixelsHigh);
+#endif
+        if (pixelsWide > 0 && pixelsHigh > 0) {
+            QSettings().setValue("sessionwindowsize", QSize(pixelsWide, pixelsHigh));
+        }
+    }
+
     // The bubble references the input handler and the window, so it goes first
     if (clip) {
         clip->tick = nullptr;

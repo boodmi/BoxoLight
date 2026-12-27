@@ -1,4 +1,6 @@
 #include "hostmanager.h"
+#include "hostjournal.h"
+#include "curtain.h"
 #include "backend/boxolang.h"
 #include "hostconfig.h"
 #include "hostsecurity.h"
@@ -480,8 +482,11 @@ void HostManager::readSecurity(const QJsonObject& agent)
     QVariantList trustedList = sorted(trusted, 200);
     QVariantList recentList = sorted(recent, 12);
 
+    bool privacyAllowed = store["general"].toObject()["privacy"].toBool();
+
     if (session != m_Session || hasPassword != m_HasPassword || hasTotp != m_HasTotp ||
-            trustedList != m_Trusted || recentList != m_Recent) {
+            privacyAllowed != m_PrivacyAllowed || trustedList != m_Trusted || recentList != m_Recent) {
+        m_PrivacyAllowed = privacyAllowed;
         m_Session = session;
         m_HasPassword = hasPassword;
         m_HasTotp = hasTotp;
@@ -537,6 +542,18 @@ bool HostManager::setPassword(QString fingerprint, QString password)
     }
     return changeSecurity(fingerprint, [&](QJsonObject& entry) {
         entry["password"] = HostSecurity::makePassword(password);
+    });
+}
+
+bool HostManager::privacySupported() const
+{
+    return Curtain::supported() || !qEnvironmentVariableIsEmpty("BOXOLIGHT_PRIVACY_TEST");
+}
+
+bool HostManager::setPrivacyAllowed(bool allowed)
+{
+    return changeSecurity(QString(), [allowed](QJsonObject& entry) {
+        entry["privacy"] = allowed;
     });
 }
 
@@ -631,4 +648,65 @@ void HostManager::disconnectSession()
 {
     HostConfig::agentCommand("kick", 1000);
     QTimer::singleShot(400, this, &HostManager::refresh);
+}
+
+// "5 min", "1 h 20 min"
+static QString durationText(qint64 ms)
+{
+    qint64 seconds = qMax<qint64>(0, ms / 1000);
+    if (seconds < 60) {
+        return Tr("%1 s").arg(seconds);
+    }
+    qint64 minutes = seconds / 60;
+    if (minutes < 60) {
+        return Tr("%1 min").arg(minutes);
+    }
+    return Tr("%1 h %2 min").arg(minutes / 60).arg(minutes % 60);
+}
+
+static QString whenText(qint64 when)
+{
+    QDateTime time = QDateTime::fromMSecsSinceEpoch(when);
+    qint64 days = time.date().daysTo(QDate::currentDate());
+    if (days <= 1) {
+        return seenText(when);
+    }
+    return QLocale(BoxoLang::current()).toString(time.date(), "d MMMM yyyy") + ", " + time.toString("HH:mm");
+}
+
+QVariantList HostManager::journal(bool incoming)
+{
+    QVariantList list;
+    QString path = incoming ? HostJournal::incomingPath() : HostJournal::outgoingPath();
+    const QJsonArray entries = HostJournal::load(path);
+    for (const QJsonValue& value : entries) {
+        QJsonObject entry = value.toObject();
+        QVariantMap map;
+        map["name"] = entry["name"].toString();
+        map["user"] = entry["user"].toString();
+        map["address"] = entry["address"].toString();
+        map["trusted"] = entry["trusted"].toBool();
+        map["result"] = entry["result"].toString();
+        map["how"] = entry["how"].toString();
+        map["ended"] = entry["ended"].toString();
+        map["text"] = entry["text"].toString();
+        map["when"] = whenText((qint64)entry["t"].toDouble());
+
+        qint64 start = (qint64)entry["start"].toDouble();
+        qint64 end = (qint64)entry["end"].toDouble();
+        bool active = entry["result"].toString() == "session" && !entry.contains("end");
+        if (active && incoming) {
+            // Only the session that is on right now can be open
+            active = sessionActive();
+        }
+        map["active"] = active;
+        map["duration"] = start > 0 && end >= start + 1000 ? durationText(end - start) : QString();
+        list.append(map);
+    }
+    return list;
+}
+
+void HostManager::clearJournal(bool incoming)
+{
+    HostJournal::clear(incoming ? HostJournal::incomingPath() : HostJournal::outgoingPath());
 }

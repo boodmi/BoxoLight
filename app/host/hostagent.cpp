@@ -20,6 +20,8 @@
 #include <QGuiApplication>
 #include <QSettings>
 #include "backend/boxolang.h"
+#include "hostjournal.h"
+#include "curtain.h"
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -32,6 +34,7 @@
 #include <QLocalSocket>
 #include <QMutex>
 #include <QProcess>
+#include <QScreen>
 #include <QThread>
 #include <QTimer>
 #include <QVector>
@@ -139,6 +142,8 @@ public:
     void shutdown()
     {
         m_Quitting = true;
+        closeJournal(QString());
+        setPrivacy(false);
         // Nobody should take us for a working agent from now on
         m_Control.close();
         m_WatchTimer.stop();
@@ -260,6 +265,12 @@ private:
                 // Changing the quality starts the stream again
                 m_ReconnectUntil = QDateTime::currentMSecsSinceEpoch() + 30000;
             }
+            else if (command == "privacy on") {
+                setPrivacy(true);
+            }
+            else if (command == "privacy off") {
+                setPrivacy(false);
+            }
         });
         {
             QFile certFile(id.certPath);
@@ -267,6 +278,11 @@ private:
                 m_ServerFingerprint = HostSecurity::fingerprint(QSslCertificate(certFile.readAll()));
             }
         }
+        publishHostInfo();
+        connect(&m_Curtain, &QProcess::finished, this, [this]() {
+            // Ended by the person at the computer, or it could not start
+            publishHostInfo();
+        });
         connect(m_Clip, &ClipLink::dropReceived, this, [this](QString directory, int count) {
             qInfo() << "Received" << count << "dropped item(s) into" << directory;
             m_Tray.showMessage("BoxoLight", QString(Tr("Files received: %1. Folder: %2")).arg(count).arg(directory));
@@ -474,6 +490,7 @@ private:
         QJsonObject general;
         QStringList methods;
         std::shared_ptr<HostSecurity::Pake> pake;
+        QString method;             // what the key exchange in progress checks
         int attemptsLeft = 12;
         bool pinAsked = false;
         qint64 created = 0;
@@ -487,9 +504,26 @@ private:
         }
     }
 
+    // --- The journal of connections ---
+
+    QJsonObject journalEntry(const Guest& guest) const
+    {
+        QJsonObject entry;
+        entry["name"] = guest.name;
+        entry["user"] = guest.user;
+        entry["address"] = HostConfig::plainAddress(guest.address);
+        entry["trusted"] = guest.trusted;
+        return entry;
+    }
+
     void deny(Guest& guest, const QString& reason, int muteSeconds = 0)
     {
         qInfo() << "Not letting in" << guest.address << guest.name << "-" << reason;
+        if (reason == "declined" || reason == "timeout" || reason == "attempts") {
+            QJsonObject entry = journalEntry(guest);
+            entry["result"] = reason;
+            HostJournal::add(HostJournal::incomingPath(), entry);
+        }
         if (muteSeconds > 0) {
             HostConfig::muteAddress(guest.address, muteSeconds);
         }
@@ -581,6 +615,15 @@ private:
         qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_Expected[guest.address] = now + 30000;
         m_Awaiting[guest.fingerprint] = { guest.certPem, now + 60000 };
+
+        // The window with the desktop asks once more ("let in a moment ago"):
+        // that is still the same connection
+        if (how != "let in a moment ago" && m_SessionFingerprint != guest.fingerprint) {
+            QJsonObject entry = journalEntry(guest);
+            entry["result"] = "allowed";
+            entry["how"] = how;
+            m_JournalPending[guest.fingerprint] = HostJournal::add(HostJournal::incomingPath(), entry);
+        }
 
         QString fingerprint = guest.fingerprint, name = guest.name, user = guest.user, address = guest.address;
         HostSecurity::modify([&](QJsonObject& store) {
@@ -702,7 +745,7 @@ private:
                 // The one case nobody is asked in: the user has said so for
                 // this device. The window still comes up, to tell and to
                 // offer the way back.
-                grant(stored, "trusted");
+                grant(stored, "none");
                 m_Notice = QJsonObject();
                 m_Notice["id"] = "notice";
                 m_Notice["notice"] = true;
@@ -766,6 +809,7 @@ private:
 
         if (type == "pake" && !guest.granted) {
             QString method = message["method"].toString();
+            guest.method = method;
             if (!guest.methods.contains(method)) {
                 return;
             }
@@ -829,7 +873,7 @@ private:
                         break;
                     }
                 }
-                grant(guest, "knows the secret");
+                grant(guest, guest.method);
                 refreshPrompt();
                 return;
             }
@@ -907,6 +951,12 @@ private:
             return;
         }
         bool wasWaiting = it->waiting;
+        if (wasWaiting && !m_Quitting) {
+            // Gave up before anybody answered
+            QJsonObject entry = journalEntry(it.value());
+            entry["result"] = "cancelled";
+            HostJournal::add(HostJournal::incomingPath(), entry);
+        }
         if (!it->pinTimer.isNull()) {
             // It may still be pairing: the answer just can't reach it
             QTimer* timer = it->pinTimer;
@@ -978,7 +1028,7 @@ private:
             return;
         }
         if (allow) {
-            grant(it.value(), "the user said yes");
+            grant(it.value(), "button");
         }
         else {
             // And no more questions from there for a while
@@ -1000,7 +1050,23 @@ private:
             enableCertificate(m_SessionCert, false);
         }
         if (m_SessionFingerprint != fingerprint || m_SessionSince == 0) {
+            closeJournal(QString());
             m_SessionSince = QDateTime::currentMSecsSinceEpoch();
+
+            m_SessionJournal = m_JournalPending.take(fingerprint);
+            if (m_SessionJournal.isEmpty()) {
+                QJsonObject entry;
+                entry["name"] = device["name"].toString(Tr("Device"));
+                entry["user"] = device["user"].toString();
+                entry["address"] = HostConfig::plainAddress(address);
+                entry["trusted"] = device["trusted"].toBool();
+                m_SessionJournal = HostJournal::add(HostJournal::incomingPath(), entry);
+            }
+            qint64 since = m_SessionSince;
+            HostJournal::update(HostJournal::incomingPath(), m_SessionJournal, [since](QJsonObject& entry) {
+                entry["result"] = "session";
+                entry["start"] = (double)since;
+            });
         }
         m_SessionFingerprint = fingerprint;
         m_SessionCert = certPem;
@@ -1014,11 +1080,14 @@ private:
         m_SessionInfo["since"] = (double)m_SessionSince;
         qInfo() << "Session of" << m_SessionInfo["name"].toString() << "is on";
         updateTrayLabel();
+        publishHostInfo();
     }
 
     void onLinkChanged(bool up)
     {
         if (!up && m_SessionUp) {
+            // Nobody is looking any more: the screen goes back to its owner
+            setPrivacy(false);
             m_SessionUp = false;
             m_SessionDown = QDateTime::currentMSecsSinceEpoch();
             updateTrayLabel();
@@ -1058,8 +1127,78 @@ private:
         }
     }
 
+    // --- The privacy mode: the one who is connected hides the screen ---
+
+    bool privacyAllowed() const
+    {
+        return Curtain::supported() && HostSecurity::load()["general"].toObject()["privacy"].toBool();
+    }
+
+    bool privacyOn() const
+    {
+        return m_Curtain.state() != QProcess::NotRunning;
+    }
+
+    // What the one who connects learns about this computer besides the picture
+    void publishHostInfo()
+    {
+        if (m_Clip == nullptr) {
+            return;
+        }
+        QJsonObject info;
+        if (QScreen* screen = QGuiApplication::primaryScreen()) {
+            QSize pixels = screen->size() * screen->devicePixelRatio();
+            info["width"] = pixels.width();
+            info["height"] = pixels.height();
+        }
+        if (privacyAllowed()) {
+            info["privacy"] = privacyOn();
+        }
+        m_Clip->setHostInfo(info);
+    }
+
+    void setPrivacy(bool on)
+    {
+        if (on && !privacyOn()) {
+            if (!m_SessionUp || !privacyAllowed()) {
+                return;
+            }
+            QString who = m_SessionInfo["user"].toString();
+            if (who.isEmpty()) {
+                who = m_SessionInfo["name"].toString();
+            }
+            qInfo() << "Privacy mode on, asked by" << who;
+            m_Curtain.start(QCoreApplication::applicationFilePath(), QStringList() << "--host-curtain" << who);
+        }
+        else if (!on && privacyOn()) {
+            qInfo() << "Privacy mode off";
+            m_Curtain.kill();
+            m_Curtain.waitForFinished(1500);
+        }
+        publishHostInfo();
+    }
+
+    // Writes down when the session in the journal ended
+    void closeJournal(const QString& ended)
+    {
+        if (m_SessionJournal.isEmpty()) {
+            return;
+        }
+        // The picture stopped when the link went down, not when we noticed
+        qint64 end = !m_SessionUp && m_SessionDown > m_SessionSince ? m_SessionDown : QDateTime::currentMSecsSinceEpoch();
+        HostJournal::update(HostJournal::incomingPath(), m_SessionJournal, [end, ended](QJsonObject& entry) {
+            entry["end"] = (double)end;
+            if (!ended.isEmpty()) {
+                entry["ended"] = ended;
+            }
+        });
+        m_SessionJournal.clear();
+    }
+
     void endSession()
     {
+        closeJournal(QString());
+        setPrivacy(false);
         if (!m_SessionCert.isEmpty()) {
             enableCertificate(m_SessionCert, false);
             if (m_Clip != nullptr) {
@@ -1098,6 +1237,7 @@ private:
     {
         if (!m_SessionCert.isEmpty()) {
             qInfo() << "Session of" << m_SessionInfo["name"].toString() << "ended from here";
+            closeJournal("kicked");
             m_SessionUp = false;
             endSession();
         }
@@ -1262,6 +1402,11 @@ private:
                     socket->write("ok\n");
                     socket->flush();
                 }
+                else if (command == "privacy") {
+                    // The curtain asks whether it is still wanted
+                    socket->write(privacyOn() && m_SessionUp ? "on\n" : "off\n");
+                    socket->flush();
+                }
                 else if (command == "language") {
                     // The language was changed in the settings: the menu of
                     // the tray icon is written anew
@@ -1277,6 +1422,7 @@ private:
                 }
                 else if (command == "revoke") {
                     revokeAll();
+                    publishHostInfo();
                     socket->write("ok\n");
                     socket->flush();
                 }
@@ -1320,6 +1466,9 @@ private:
     QJsonObject m_SessionInfo;
     bool m_SessionUp = false;
     qint64 m_SessionDown = 0;
+    QProcess m_Curtain;                         // the privacy mode, while it is on
+    QString m_SessionJournal;                   // the entry of the session that is on
+    QHash<QString, QString> m_JournalPending;   // fingerprint -> entry of one let in and on the way
     qint64 m_SessionSince = 0;
 
     QNetworkAccessManager m_Nam;
@@ -1420,7 +1569,7 @@ bool HostAgent::requested(int argc, char* argv[])
 {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--host-agent") == 0 || strcmp(argv[i], "--host-stop") == 0 ||
-                strcmp(argv[i], "--host-prompt") == 0) {
+                strcmp(argv[i], "--host-prompt") == 0 || strcmp(argv[i], "--host-curtain") == 0) {
             return true;
         }
     }
@@ -1434,6 +1583,9 @@ int HostAgent::run(int argc, char* argv[])
     QCoreApplication::setApplicationName("BoxoLight");
 
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--host-curtain") == 0) {
+            return Curtain::run(argc, argv);
+        }
         if (strcmp(argv[i], "--host-prompt") == 0) {
             return runPrompt(argc, argv);
         }
@@ -1485,6 +1637,7 @@ int HostAgent::run(int argc, char* argv[])
 
     qInfo() << "BoxoLight host agent started, platform" << QGuiApplication::platformName();
     BoxoLang::apply();
+    HostJournal::closeOpen(HostJournal::incomingPath());
 
 #ifdef Q_OS_UNIX
     QSocketNotifier* signalNotifier = nullptr;

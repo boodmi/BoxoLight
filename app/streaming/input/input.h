@@ -98,6 +98,9 @@ public:
 
     void setWindow(SDL_Window* window);
 
+    // The picture got another size while the session is on
+    void setStreamSize(int width, int height) { m_StreamWidth = width; m_StreamHeight = height; }
+
     void handleKeyEvent(SDL_KeyboardEvent* event);
 
     void handleMouseButtonEvent(SDL_MouseButtonEvent* event);
