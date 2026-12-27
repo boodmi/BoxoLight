@@ -95,8 +95,7 @@ Item {
                 font.pointSize: 10
                 color: "#F2C94C"
                 text: security.locked
-                      ? qsTr("Somebody is connected to this computer right now, and another person may be moving the mouse. " +
-                        "So nothing can be changed here until the session ends.")
+                      ? qsTr("Somebody is connected to this computer right now, and another person may be moving the mouse. So nothing can be changed here until the session ends.")
                       : notice.text
             }
         }
@@ -203,9 +202,7 @@ Item {
                     wrapMode: Text.Wrap
                     opacity: 0.6
                     font.pointSize: 10
-                    text: qsTr("At every connection a request window appears in the corner of the screen: Confirm, Decline and a code " +
-                          "that can be told to the one who connects. A permanent password and an authenticator app are " +
-                          "two more ways to sign in when nobody is at the computer. They work for all devices.")
+                    text: qsTr("At every connection a request window appears in the corner of the screen: Confirm, Decline and a code that can be told to the one who connects. A permanent password and an authenticator app are two more ways to sign in when nobody is at the computer. They work for all devices.")
                 }
 
                 MethodRow {
@@ -255,9 +252,7 @@ Item {
             SettingToggle {
                 enabled: !security.locked
                 title: qsTr("Allow the one who is connected to hide the screen")
-                description: qsTr("From the remote they can cover this screen with a picture \"This computer is being controlled through BoxoLight\" " +
-                                  "and turn off the local keyboard and mouse, so that nobody near the computer sees or disturbs the work. " +
-                                  "It ends with the session. To take the control back at the computer, hold Esc for 5 seconds.")
+                description: qsTr("From the remote they can cover this screen with a notice and turn off this keyboard and mouse, so that nobody nearby sees the work. To take control back, hold Esc for 5 seconds.")
                 on: hostManager.privacyAllowed
                 onChanged: function(on) {
                     if (!hostManager.setPrivacyAllowed(on)) {
@@ -605,8 +600,7 @@ Item {
                 wrapMode: Text.Wrap
                 font.pointSize: 10
                 color: "#F2C94C"
-                text: qsTr("A trusted device can be given a password or an authenticator of its own — or be let in " +
-                      "without asking at all. Trust only your own devices.")
+                text: qsTr("A trusted device can be given a password or an authenticator of its own — or be let in without asking at all. Trust only your own devices.")
             }
 
             Label {
@@ -615,12 +609,8 @@ Item {
                 opacity: 0.7
                 font.pointSize: 10
                 text: Qt.platform.os === "windows"
-                      ? qsTr("Trust alone opens nothing: the request window appears as before. " +
-                             "If you choose Let in without asking, the device will connect at any time without your " +
-                             "permission — a window and a message in the tray will only tell you about it.")
-                      : qsTr("Trust alone opens nothing: the request window appears as before. " +
-                             "If you choose Let in without asking, the device will connect at any time without your " +
-                             "permission — a window at the top of the screen will only tell you about it.")
+                      ? qsTr("Trust alone opens nothing: the request window appears as before. If you choose Let in without asking, the device will connect at any time without your permission — a window and a message in the tray will only tell you about it.")
+                      : qsTr("Trust alone opens nothing: the request window appears as before. If you choose Let in without asking, the device will connect at any time without your permission — a window at the top of the screen will only tell you about it.")
             }
 
             RowLayout {
@@ -676,8 +666,7 @@ Item {
                 wrapMode: Text.Wrap
                 font.pointSize: 10
                 color: "#F2C94C"
-                text: qsTr("This device will connect to the computer without your permission: with no confirmation, code or password, " +
-                      "at any time while BoxoLight accepts connections.")
+                text: qsTr("This device will connect to the computer without your permission: with no confirmation, code or password, at any time while BoxoLight accepts connections.")
             }
 
             Label {
@@ -862,8 +851,7 @@ Item {
                 wrapMode: Text.Wrap
                 opacity: 0.7
                 font.pointSize: 10
-                text: qsTr("1. Open Google Authenticator or a similar app and add an entry with “Enter a setup key” " +
-                      "(type: time-based). The key:")
+                text: qsTr("1. Open Google Authenticator or a similar app and add an entry with “Enter a setup key” (type: time-based). The key:")
             }
 
             RowLayout {

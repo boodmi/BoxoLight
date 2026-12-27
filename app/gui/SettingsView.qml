@@ -191,10 +191,10 @@ Item {
                         title: qsTr("Picture quality")
                         description: {
                             switch (StreamingPreferences.qualityPreset) {
-                            case 0: return qsTr("Less traffic and delay: for slow or mobile internet. The picture is simpler.")
-                            case 1: return qsTr("The bitrate is chosen for the resolution and the frame rate. Fits most cases.")
-                            case 2: return qsTr("The sharpest picture: for a local network and fast internet.")
-                            default: return qsTr("You set the bitrate with the slider below — for example, to match the speed of your internet.")
+                            case 0: return qsTr("For slow or mobile internet. Uses less traffic, the picture is a bit blurrier.")
+                            case 1: return qsTr("Suits most connections.")
+                            case 2: return qsTr("For a local network or fast internet. The sharpest picture.")
+                            default: return qsTr("You set the speed yourself with the slider below.")
                             }
                         }
 
@@ -216,7 +216,7 @@ Item {
 
                     SettingRow {
                         title: qsTr("Stream bitrate: %1 Mbps").arg(slider.value / 1000.0)
-                        description: qsTr("It can also be changed during a session, from the remote: the picture is started again in the same window.")
+                        description: qsTr("The higher, the sharper the picture and the faster the internet it needs. Can be changed during a session from the remote.")
 
                         Slider {
                             id: slider
@@ -261,15 +261,15 @@ Item {
                     heading: qsTr("Size and frame rate")
 
                     SettingChoice {
-                        title: qsTr("Size of the picture")
+                        title: qsTr("Picture size")
                         description: {
                             switch (StreamingPreferences.resolutionMode) {
                             case StreamingPreferences.RM_WINDOW:
-                                return qsTr("The picture follows the window: resize it, and the other computer sends exactly that many pixels. The sharpest text in a window.")
+                                return qsTr("The picture matches the window. Resize the window and the picture adjusts.")
                             case StreamingPreferences.RM_HOST:
-                                return qsTr("The picture is sent in the resolution of the other computer's screen and is scaled to your window.")
+                                return qsTr("The same resolution as the screen of the other computer.")
                             default:
-                                return qsTr("The picture always has the resolution chosen below.")
+                                return qsTr("Always the resolution chosen below.")
                             }
                         }
                         options: [
@@ -285,10 +285,10 @@ Item {
                         title: qsTr("Resolution")
                         enabled: StreamingPreferences.resolutionMode !== StreamingPreferences.RM_WINDOW
                         description: StreamingPreferences.resolutionMode === StreamingPreferences.RM_FIXED
-                                     ? qsTr("Setting values too high for your PC or network connection may cause lag, stuttering, or errors.")
+                                     ? qsTr("The higher, the sharper — and the heavier for the network and both computers.")
                                      : (StreamingPreferences.resolutionMode === StreamingPreferences.RM_HOST
-                                        ? qsTr("Used when the other computer does not tell the size of its screen.")
-                                        : qsTr("Not used: the size comes from the window."))
+                                        ? qsTr("Used if the other computer did not report the size of its screen.")
+                                        : qsTr("Not needed: the size is taken from the window."))
 
                         AutoResizingComboBox {
                             property int lastIndexValue
@@ -526,14 +526,13 @@ Item {
 
                                 ColumnLayout {
                                     Label {
-                                        text: qsTr("Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.") + "\n\n" +
-                                              qsTr("Resolutions that are not supported by your client or host PC may cause streaming errors.") + "\n"
+                                        text: qsTr("If one of the computers does not support this resolution, the picture may fail to start.") + "\n"
                                         wrapMode: Label.WordWrap
                                         Layout.maximumWidth: 300
                                     }
 
                                     Label {
-                                        text: qsTr("Enter a custom resolution:")
+                                        text: qsTr("Your resolution:")
                                         font.bold: true
                                     }
 
@@ -597,7 +596,7 @@ Item {
 
                     SettingRow {
                         title: qsTr("Frame rate")
-                        description: qsTr("More frames are smoother, but need more of the network and of both computers.")
+                        description: qsTr("More frames — smoother motion, but more load on the network and both computers.")
 
                         AutoResizingComboBox {
                             property int lastIndexValue
@@ -677,7 +676,7 @@ Item {
 
                                 ColumnLayout {
                                     Label {
-                                        text: qsTr("Enter a custom frame rate:")
+                                        text: qsTr("Your frame rate:")
                                         font.bold: true
                                     }
 
@@ -824,8 +823,8 @@ Item {
                     heading: qsTr("Window and frames")
 
                     SettingChoice {
-                        title: qsTr("Display mode")
-                        description: qsTr("Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.")
+                        title: qsTr("Session window")
+                        description: qsTr("How the desktop of the other computer opens: full screen or in a window.")
                         visible: SystemProperties.hasDesktopEnvironment
                         enabled: !SystemProperties.rendererAlwaysFullScreen
                         options: {
@@ -851,22 +850,22 @@ Item {
 
                     SettingToggle {
                         title: qsTr("V-Sync")
-                        description: qsTr("Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing")
+                        description: qsTr("Removes tearing of the picture. Without it the delay is a bit lower, but tearing may be visible.")
                         pref: "enableVsync"
                     }
 
                     SettingToggle {
-                        title: qsTr("Frame pacing")
-                        description: qsTr("Frame pacing reduces micro-stutter by delaying frames that come in too early")
+                        title: qsTr("Smooth frames")
+                        description: qsTr("Evens out jerks on an unstable connection (Wi-Fi, internet) at the cost of a slightly higher delay.")
                         enabled: StreamingPreferences.enableVsync
                         on: StreamingPreferences.enableVsync && StreamingPreferences.framePacing
                         onChanged: function(on) { StreamingPreferences.framePacing = on }
                     }
 
                     SettingToggle {
-                        title: qsTr("Enable HDR")
-                        description: enabled ? qsTr("The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.")
-                                             : qsTr("HDR streaming is not supported on this PC.")
+                        title: qsTr("HDR")
+                        description: enabled ? qsTr("A wider range of brightness and colours, if the screens of both computers support HDR.")
+                                             : qsTr("This computer does not support HDR.")
                         enabled: SystemProperties.supportsHdr
                         on: SystemProperties.supportsHdr && StreamingPreferences.enableHdr
                         onChanged: function(on) { StreamingPreferences.enableHdr = on }
@@ -884,8 +883,8 @@ Item {
                     heading: qsTr("Sound")
 
                     SettingChoice {
-                        title: qsTr("Audio configuration")
-                        description: qsTr("How many speakers the sound of the other computer is sent for.")
+                        title: qsTr("Speakers")
+                        description: qsTr("Stereo suits headphones and ordinary speakers.")
                         options: [
                             { text: qsTr("Stereo"), val: StreamingPreferences.AC_STEREO },
                             { text: qsTr("5.1 surround sound"), val: StreamingPreferences.AC_51_SURROUND },
@@ -896,15 +895,15 @@ Item {
                     }
 
                     SettingToggle {
-                        title: qsTr("Mute host PC speakers while streaming")
-                        description: qsTr("The sound plays only here. It takes effect from the next session.")
+                        title: qsTr("Mute the other computer")
+                        description: qsTr("The sound is heard only here, the other computer stays silent. Applies from the next session.")
                         pref: "playAudioOnHost"
                         inverted: true
                     }
 
                     SettingToggle {
-                        title: qsTr("Mute audio stream when BoxoLight is not the active window")
-                        description: qsTr("Mutes BoxoLight's audio when you Alt+Tab out of the stream or click on a different window.")
+                        title: qsTr("Mute the sound when you switch to another window")
+                        description: qsTr("The sound comes back when you return to the session window.")
                         visible: SystemProperties.hasDesktopEnvironment
                         pref: "muteOnFocusLoss"
                     }
@@ -921,16 +920,14 @@ Item {
                     heading: qsTr("Mouse")
 
                     SettingToggle {
-                        title: qsTr("Optimize mouse for remote desktop instead of games")
-                        description: qsTr("This enables seamless mouse control without capturing the client's mouse cursor. It is ideal for remote desktop usage but will not work in most games.") + " " +
-                                     qsTr("You can toggle this while streaming using Ctrl+Alt+Shift+M.")
+                        title: qsTr("Desktop mouse")
+                        description: qsTr("The cursor moves freely between the session window and your own programs. Turn it off for games: then the window captures the cursor. Switch during a session: Ctrl+Alt+Shift+M.")
                         pref: "absoluteMouseMode"
                     }
 
                     SettingToggle {
-                        title: qsTr("Local cursor over the picture")
-                        description: qsTr("The cursor is visible right after connecting, even if the remote computer does not send its own (this is common on Linux). " +
-                                          "Turn it off if you see two cursors. During a session it is switched with Ctrl+Alt+Shift+C.")
+                        title: qsTr("Show your cursor over the picture")
+                        description: qsTr("Helps when the other computer does not send its cursor (often on Linux). If you see two cursors, turn it off. Switch during a session: Ctrl+Alt+Shift+C.")
                         pref: "showLocalCursor"
                     }
 
@@ -945,8 +942,8 @@ Item {
                     }
 
                     SettingToggle {
-                        title: qsTr("Use touchscreen as a virtual trackpad")
-                        description: qsTr("When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.")
+                        title: qsTr("Touchscreen as a touchpad")
+                        description: qsTr("On: you move the cursor with your finger, as on a laptop touchpad. Off: a tap clicks right where you touched.")
                         pref: "absoluteTouchMode"
                         inverted: true
                     }
@@ -956,9 +953,8 @@ Item {
                     heading: qsTr("Keyboard")
 
                     SettingChoice {
-                        title: qsTr("Capture system keyboard shortcuts")
-                        description: qsTr("This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.") + " " +
-                                     qsTr("NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including BoxoLight.")
+                        title: qsTr("Send system keys to the other computer")
+                        description: qsTr("Win, Alt+Tab, Alt+F4 and the like work there, not here. Ctrl+Alt+Del cannot be passed on this way — it is in the menu of the remote.")
                         enabled: SystemProperties.hasDesktopEnvironment
                         options: [
                             { text: qsTr("Never"), val: StreamingPreferences.CSK_OFF },
@@ -975,26 +971,25 @@ Item {
 
                     SettingToggle {
                         title: qsTr("Swap A/B and X/Y gamepad buttons")
-                        description: qsTr("This switches gamepads into a Nintendo-style button layout")
+                        description: qsTr("As on Nintendo gamepads.")
                         pref: "swapFaceButtons"
                     }
 
                     SettingToggle {
-                        title: qsTr("Force gamepad #1 always connected")
-                        description: qsTr("Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.") + " " +
-                                     qsTr("Only enable this option when streaming a game that doesn't support gamepads being connected after startup.")
+                        title: qsTr("Keep a gamepad always connected")
+                        description: qsTr("For games that do not notice a gamepad plugged in after they start.")
                         pref: "multiController"
                         inverted: true
                     }
 
                     SettingToggle {
-                        title: qsTr("Enable mouse control with gamepads by holding the 'Start' button")
+                        title: qsTr("Move the mouse with the gamepad")
+                        description: qsTr("Hold Start to switch the gamepad to the mouse and back.")
                         pref: "gamepadMouse"
                     }
 
                     SettingToggle {
-                        title: qsTr("Process gamepad input when BoxoLight is in the background")
-                        description: qsTr("Allows BoxoLight to capture gamepad inputs even if it's not the current window in focus")
+                        title: qsTr("Gamepad works when the session window is in the background")
                         visible: SystemProperties.hasDesktopEnvironment
                         pref: "backgroundGamepad"
                     }
@@ -1011,8 +1006,8 @@ Item {
                     heading: qsTr("Remote")
 
                     SettingToggle {
-                        title: qsTr("The remote over the picture")
-                        description: qsTr("The button with the logo can be dragged and pinned. A click opens the menu: full screen, monitor, keys, disconnecting. Hide and bring back: Ctrl+Alt+Shift+B.")
+                        title: qsTr("Show the remote")
+                        description: qsTr("A button over the picture with a menu: full screen, monitor, quality, keys, disconnecting. It can be dragged. Hide and show: Ctrl+Alt+Shift+B.")
                         pref: "showBubble"
                     }
 
@@ -1027,7 +1022,7 @@ Item {
                     }
 
                     SettingSlider {
-                        title: qsTr("Opacity at rest")
+                        title: qsTr("Opacity when idle")
                         enabled: StreamingPreferences.showBubble
                         from: 10
                         to: 100
@@ -1051,19 +1046,20 @@ Item {
                     heading: qsTr("Over the picture")
 
                     SettingToggle {
-                        title: qsTr("Show performance stats while streaming")
-                        description: qsTr("Display real-time stream performance information while streaming.") + " " +
-                                     qsTr("You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.")
+                        title: qsTr("Show statistics")
+                        description: qsTr("Speed, delay and lost frames over the picture. Switch during a session: Ctrl+Alt+Shift+S.")
                         pref: "showPerformanceOverlay"
                     }
 
                     SettingToggle {
-                        title: qsTr("Show connection quality warnings")
+                        title: qsTr("Warn about a bad connection")
+                        description: qsTr("A note over the picture when the network cannot keep up.")
                         pref: "connectionWarnings"
                     }
 
                     SettingToggle {
-                        title: qsTr("Show configuration warnings")
+                        title: qsTr("Warn about unsuitable settings")
+                        description: qsTr("For example, when the chosen resolution or codec could not be used.")
                         pref: "configurationWarnings"
                     }
                 }
@@ -1073,20 +1069,18 @@ Item {
 
                     SettingToggle {
                         title: qsTr("Shared clipboard and files")
-                        description: qsTr("Copy on one computer — paste on the other. Files start to transfer at the moment of pasting. " +
-                                          "Works when BoxoLight runs on the remote computer too (This computer is turned on).")
+                        description: qsTr("Copy on one computer, paste on the other: text, pictures, files. BoxoLight must be running on the other computer too.")
                         pref: "clipboardSync"
                     }
 
                     SettingToggle {
-                        title: qsTr("Keep the display awake while streaming")
-                        description: qsTr("Prevents the screensaver from starting or the display from going to sleep while streaming.")
+                        title: qsTr("Do not let the screen go to sleep during a session")
+                        description: qsTr("The screensaver does not start either.")
                         pref: "keepAwake"
                     }
 
                     SettingToggle {
-                        title: qsTr("Discord Rich Presence integration")
-                        description: qsTr("Updates your Discord status to display the name of the game you're streaming.")
+                        title: qsTr("Show the game in the Discord status")
                         visible: SystemProperties.hasDiscordIntegration
                         pref: "richPresence"
                     }
@@ -1100,12 +1094,11 @@ Item {
                 spacing: 14
 
                 SettingsGroup {
-                    heading: qsTr("You")
+                    heading: qsTr("Name and language")
 
                     SettingRow {
                         title: qsTr("Your name")
-                        description: qsTr("This is how you are signed in the connection request on the other computer. " +
-                                          "If left empty, the user name of the system is used.")
+                        description: qsTr("Shown in the connection request on the other computer. If empty, the user name of the system is used.")
 
                         TextField {
                             id: loginField
@@ -1121,7 +1114,7 @@ Item {
 
                     SettingRow {
                         title: qsTr("Language")
-                        description: qsTr("A language is one file. How to add yours is described on the project page.")
+                        description: qsTr("You can add your own language — see the project page.")
 
                         BoxoCombo {
                             id: languageComboBox
@@ -1164,8 +1157,8 @@ Item {
                     heading: qsTr("Window")
 
                     SettingChoice {
-                        title: qsTr("GUI display mode")
-                        description: qsTr("How the window of the program opens.")
+                        title: qsTr("Program window")
+                        description: qsTr("How BoxoLight opens.")
                         visible: SystemProperties.hasDesktopEnvironment
                         options: [
                             { text: qsTr("Windowed"), val: StreamingPreferences.UI_WINDOWED },
@@ -1178,11 +1171,11 @@ Item {
 
                     SettingChoice {
                         title: qsTr("When the window is closed")
-                        description: qsTr("In the tray the program keeps accepting connections to this computer.")
+                        description: qsTr("In the tray BoxoLight keeps working, and this computer stays reachable.")
                         options: [
-                            { text: qsTr("ask"), val: "ask" },
-                            { text: qsTr("minimize to the tray"), val: "tray" },
-                            { text: qsTr("close completely"), val: "quit" }
+                            { text: qsTr("Ask"), val: "ask" },
+                            { text: qsTr("Minimize to the tray"), val: "tray" },
+                            { text: qsTr("Close completely"), val: "quit" }
                         ]
                         value: shell.closeAction
                         onChosen: function(val) { shell.closeAction = val }
@@ -1243,11 +1236,11 @@ Item {
 
                     SettingChoice {
                         title: qsTr("Video decoder")
-                        description: qsTr("Hardware decoding is faster and spares the processor.")
+                        description: qsTr("Leave it automatic. Change only if there is no picture or it stutters.")
                         options: [
                             { text: qsTr("Automatic (Recommended)"), val: StreamingPreferences.VDS_AUTO },
-                            { text: qsTr("Force software decoding"), val: StreamingPreferences.VDS_FORCE_SOFTWARE },
-                            { text: qsTr("Force hardware decoding"), val: StreamingPreferences.VDS_FORCE_HARDWARE }
+                            { text: qsTr("Software only"), val: StreamingPreferences.VDS_FORCE_SOFTWARE },
+                            { text: qsTr("Hardware only"), val: StreamingPreferences.VDS_FORCE_HARDWARE }
                         ]
                         value: StreamingPreferences.videoDecoderSelection
                         onChosen: function(val) { StreamingPreferences.videoDecoderSelection = val }
@@ -1255,7 +1248,7 @@ Item {
 
                     SettingChoice {
                         title: qsTr("Video codec")
-                        description: qsTr("Newer codecs give a better picture at the same bitrate, if both computers can handle them.")
+                        description: qsTr("Leave it automatic: BoxoLight picks the best one both computers support.")
                         options: [
                             { text: qsTr("Automatic (Recommended)"), val: StreamingPreferences.VCC_AUTO },
                             { text: qsTr("H.264"), val: StreamingPreferences.VCC_FORCE_H264 },
@@ -1280,8 +1273,8 @@ Item {
                     }
 
                     SettingToggle {
-                        title: qsTr("Enable YUV 4:4:4")
-                        description: qsTr("Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.")
+                        title: qsTr("Full colour (YUV 4:4:4)")
+                        description: qsTr("Small text and thin lines are sharper. Needs more of the network, and not every graphics card can do it.")
                         on: StreamingPreferences.enableYUV444
                         onChanged: function(on) {
                             StreamingPreferences.enableYUV444 = on
@@ -1290,8 +1283,8 @@ Item {
                     }
 
                     SettingToggle {
-                        title: qsTr("Unlock bitrate limit (Experimental)")
-                        description: qsTr("This unlocks extremely high video bitrates for use with Sunshine hosts. It should only be used when streaming over an Ethernet LAN connection.")
+                        title: qsTr("Allow speeds above 150 Mbps")
+                        description: qsTr("Only for a wired local network.")
                         on: StreamingPreferences.unlockBitrate
                         onChanged: function(on) {
                             StreamingPreferences.unlockBitrate = on
@@ -1310,7 +1303,7 @@ Item {
                     heading: qsTr("Network")
 
                     SettingToggle {
-                        title: qsTr("Automatically find PCs on the local network (Recommended)")
+                        title: qsTr("Find computers on the local network")
                         on: StreamingPreferences.enableMdns
                         onChanged: function(on) {
                             StreamingPreferences.enableMdns = on
@@ -1324,7 +1317,8 @@ Item {
                     }
 
                     SettingToggle {
-                        title: qsTr("Automatically detect blocked connections (Recommended)")
+                        title: qsTr("Check whether the connection is blocked")
+                        description: qsTr("If connecting fails, BoxoLight checks whether the network or the provider blocks the ports it needs, and says so.")
                         pref: "detectNetworkBlocking"
                     }
                 }
@@ -1333,13 +1327,14 @@ Item {
                     heading: qsTr("Games")
 
                     SettingToggle {
-                        title: qsTr("Optimize game settings for streaming")
+                        title: qsTr("Let the other computer adjust game settings")
+                        description: qsTr("Works only with Nvidia GeForce Experience.")
                         pref: "gameOptimizations"
                     }
 
                     SettingToggle {
-                        title: qsTr("Quit app on host PC after ending stream")
-                        description: qsTr("This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!")
+                        title: qsTr("Close the game on the other computer after the session")
+                        description: qsTr("Unsaved progress in the game will be lost.")
                         pref: "quitAppAfter"
                     }
                 }
