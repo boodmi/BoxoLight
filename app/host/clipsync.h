@@ -1,5 +1,7 @@
 #pragma once
 
+#include "remotefiles.h"
+
 #include <QDebug>
 
 #include <QObject>
@@ -15,8 +17,8 @@
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
+#include <QQueue>
 #include <QVector>
-#include <QWaitCondition>
 
 class QSslServer;
 class QSslSocket;
@@ -27,22 +29,18 @@ class QSslSocket;
 // computer being controlled - keep one TLS connection next to the stream and
 // tell each other what is on the clipboard. Text and pictures travel right
 // away. For files only the list travels; the contents are requested when
-// somebody actually pastes.
+// somebody actually pastes (see remotefiles.h).
 //
 // Both ends prove who they are with the certificates Sunshine and the client
 // exchanged while pairing, so only paired devices can talk to the agent.
 
-// State of a file download, shared between the thread that asked for the
-// files (and is blocked inside a paste) and the network thread.
+// What the network thread is busy with, for the others to show
 struct ClipFetchState
 {
-    enum Status { Idle, Running, Done, Failed };
-
     QMutex mutex;
-    QWaitCondition cond;
-    quint64 seq = 0;
-    Status status = Idle;
-    QStringList paths;
+
+    // Files being pasted here
+    bool fetchActive = false;
     qint64 bytesDone = 0;
     qint64 bytesTotal = 0;
 
@@ -66,7 +64,7 @@ class ClipWorker : public QObject
     Q_OBJECT
 
 public:
-    explicit ClipWorker(ClipFetchState* fetchState);
+    ClipWorker(ClipFetchState* fetchState, RemoteFilesPtr files);
     ~ClipWorker();
 
 public slots:
@@ -78,8 +76,11 @@ public slots:
     void sendOffer(QJsonObject header, QByteArray payload);
     void sendFilesOffer(QStringList paths);
 
+    // A picture was copied
+    void sendImage(QImage image);
+
     // Download the files of the offer the other side made
-    void requestFiles(quint64 seq);
+    void requestFiles(RemoteOfferPtr offer);
 
     // Push files to the other side right away (they were dropped on the
     // stream). They land in its Downloads folder.
@@ -99,9 +100,6 @@ public slots:
     // Host side: the session is over for the device that holds the link
     void dropPeer() { qInfo() << "Clipboard: closing the link"; dropSocket(); }
 
-    // Client side: whether what is copied is shared at all
-    void setShareClipboard(bool share) { m_ShareClipboard = share; }
-
 signals:
     // A device (its certificate, PEM) is about to pair again and asks to have
     // its old pairing and unanswered requests removed. "known" - it is paired.
@@ -112,7 +110,9 @@ signals:
     void guestClosed(quint64 id);
     // The device of the session that has just connected
     void linkPeer(QByteArray certPem, QString address);
-    void offerReceived(QJsonObject header, QByteArray payload);
+    // "image" for a picture. For files: the offer, and the paths where they
+    // can be read if this system wants paths.
+    void offerReceived(QString kind, QByteArray payload, QImage image, RemoteOfferPtr offer, QStringList paths);
     void linkChanged(bool up);
     void dropReceived(QString directory, int count);
     void dropSent(bool ok);
@@ -125,10 +125,10 @@ private slots:
     void onDisconnected();
     void onBytesWritten();
     void connectToServer();
+    void onFetchTimer();
 
 private:
     struct LocalFile {
-        QString rel;
         QString path;
         qint64 size;
         bool dir;
@@ -157,15 +157,28 @@ private:
     void sendFrame(const QJsonObject& header, const QByteArray& payload = QByteArray());
     void handleFrame(const QJsonObject& header, const QByteArray& payload);
     void pumpSend();
-    void finishFetch(bool ok);
+    RemoteOfferPtr makeOffer(const QJsonObject& header);
+    void beginFetch(const RemoteOfferPtr& offer);
+    void endFetch(bool ok);
+    void stopFetch(bool ok);
+    void refuseDrop();
+    void nextFetch();
+    void closeReceived();
+    void acknowledge(bool all);
+    void onAck(const QJsonObject& header);
+    bool canSend() const;
     bool peerAllowed(const QSslCertificate& certificate);
     QString receivePath(const QString& rel);
     bool collectFiles(const QStringList& paths, QVector<LocalFile>& files, QJsonObject& header);
-    void startSending(bool drop, quint64 seq);
+    void startSending(bool drop, const QJsonObject& request);
     void endSending(bool ok);
     void endDropReceive(bool ok);
 
     ClipFetchState* m_Fetch;
+    RemoteFilesPtr m_Files;
+#ifdef Q_OS_LINUX
+    std::unique_ptr<FuseFiles> m_Fuse;
+#endif
 
     bool m_IsServer = false;
     QSslServer* m_Server = nullptr;
@@ -186,9 +199,7 @@ private:
     QVector<Knock> m_Knocks;
     QHash<quint64, QSslSocket*> m_Forgets;
     QHash<quint64, Guest> m_Guests;
-    bool m_ShareClipboard = true;
     quint64 m_ForgetSeq = 0;
-    bool m_FetchActive = false;
 
     // What we offered
     quint64 m_LocalSeq = 0;
@@ -196,12 +207,36 @@ private:
     QByteArray m_LastOfferPayload;
     QVector<LocalFile> m_LocalFiles;
 
-    // Files being sent
+    // Files being sent. The list is a copy: something else may be copied
+    // here while the files are on their way.
     bool m_Sending = false;
     quint64 m_SendSeq = 0;
+    QVector<LocalFile> m_SendFiles;
     int m_SendIndex = 0;
     QFile m_SendFile;
+    qint64 m_SendLeft = 0;
     bool m_SendIsDrop = false;
+    // A request that came while something else was being sent
+    QJsonObject m_NextGet;
+
+    // Pacing. The receiver tells how much it got ("ack"), and from that it is
+    // seen how long the data stands in queues on the way. The picture goes
+    // through the same queues, so they are kept short. Versions before 1.8
+    // don't acknowledge (m_SendRun is 0 then).
+    struct SentMark {
+        qint64 bytes;
+        qint64 time;
+    };
+    int m_SendRun = 0;
+    qint64 m_SentBytes = 0;
+    qint64 m_AckedBytes = 0;
+    qint64 m_Window = 0;
+    bool m_SlowStart = true;
+    bool m_LastBytes = false;   // all is sent, waiting to hear that it is there
+    qint64 m_BaseDelay = -1;
+    qint64 m_NextBaseDelay = -1;
+    qint64 m_BaseDelayTime = 0;
+    QQueue<SentMark> m_SentMarks;
 
     // Files dropped here, on their way to the other side
     quint64 m_DropSeq = 0;
@@ -215,11 +250,27 @@ private:
     QString m_DropDir;
     QHash<QString, QString> m_DropNames;
 
-    // What the other side offered and the download of it
-    quint64 m_RemoteSeq = 0;
-    QJsonObject m_RemoteOffer;
+    // What the other side offered
+    QVector<std::weak_ptr<RemoteOffer>> m_Offers;
     QString m_ReceiveRoot;
-    QString m_ReceiveDir;
+
+    // The download that goes on and those that wait for it
+    RemoteOfferPtr m_FetchOffer;
+    QQueue<RemoteOfferPtr> m_FetchQueue;
+    QTimer* m_FetchTimer = nullptr;
+    qint64 m_FetchHeard = 0;
+    int m_ReceiveIndex = -1;
+    bool m_FetchStopped = false;
+    // Downloads are numbered, so that what is left of a stopped one isn't
+    // taken for the next one. The other side repeats the number (since 1.8).
+    int m_RunCounter = 0;
+    int m_ReceiveRun = 0;
+    bool m_PeerCounts = false;
+    bool m_RunSeen = false;
+    qint64 m_RunBytes = 0;
+    qint64 m_RunAcked = 0;
+
+    // The file being received, from a paste or a drop
     QFile m_ReceiveFile;
     qint64 m_ReceiveLeft = 0;
 };
@@ -267,12 +318,9 @@ public:
     // Is a file transfer going on, and how far is it (0..1, or -1 if unknown)
     bool transfer(QString& text, double& fraction);
 
-    // Called every now and then while a paste blocks the main thread
+    // Only for systems where files can't be read on demand: called every now
+    // and then while a paste blocks the main thread
     std::function<void()> tick;
-
-    // Blocks until the files of the given remote offer are on disk.
-    // Called from inside a paste.
-    bool fetchFiles(quint64 seq, QStringList& paths);
 
     // The stream takes over the main thread and Qt's event loop stops there.
     // This lets the clipboard keep working meanwhile.
@@ -292,14 +340,20 @@ signals:
 private slots:
     void onCommandReceived(QString command);
     void onClipboardChanged();
-    void onOfferReceived(QJsonObject header, QByteArray payload);
+    void onOfferReceived(QString kind, QByteArray payload, QImage image, RemoteOfferPtr offer, QStringList paths);
     void onLinkChanged(bool up);
     void runTestCommand();
 
 private:
+    void takeFilesOff();
+
     QThread m_Thread;
     ClipWorker* m_Worker;
     ClipFetchState m_Fetch;
+    RemoteFilesPtr m_Files;
+#ifdef Q_OS_WIN32
+    std::unique_ptr<OleFiles> m_Ole;
+#endif
     bool m_Up = false;
     bool m_IsServer = false;
     bool m_ShareClipboard = true;

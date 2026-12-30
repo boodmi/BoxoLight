@@ -277,7 +277,8 @@ chmod 755 "$APP/boxolight"
     echo "Architecture: $ARCH"
     echo "Maintainer: ${BOXO_DEB_MAINTAINER:-Boxolith <info@boxolith.com>}"
     echo "Installed-Size: $(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)"
-    echo "Depends: $DEPENDS"
+    # fuse3: files copied on the other computer are pasted through it
+    echo "Depends: $DEPENDS, fuse3"
     if [ -n "$SUNSHINE_DEPENDS" ]; then
         echo "Conflicts: sunshine"
         echo "Replaces: sunshine"

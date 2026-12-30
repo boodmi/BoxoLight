@@ -2282,7 +2282,8 @@ void Session::exec()
     bubbleTickTimer.start();
     if (clip) {
         BoxoBubble* bubblePtr = bubble.get();
-        // A paste of remote files blocks this thread until they are here
+        // Only where files can't be read on demand (see remotefiles.h): there
+        // a paste blocks this thread until they are here
         clip->tick = [bubblePtr]() { bubblePtr->tick(); };
         QObject::connect(clip.get(), &ClipLink::dropSent, clip.get(), [bubblePtr](bool ok) {
             bubblePtr->showToast(ok ? QString(Tr("Files sent: the folder Downloads/BoxoLight on the remote computer")) :

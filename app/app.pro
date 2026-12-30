@@ -163,6 +163,14 @@ win32 {
 win32:!winrt {
     CONFIG += discord-rpc
 }
+win32 {
+    # BoxoLight: files on the clipboard
+    LIBS += -lole32 -lshell32 -luuid
+    SOURCES += host/remotefiles_win.cpp
+}
+linux {
+    SOURCES += host/remotefiles_fuse.cpp
+}
 macx {
     !disable-prebuilts {
         LIBS += -lssl.3 -lcrypto.3 -lexpat -lavcodec.63 -lavutil.61 -lswscale.10 -lopus.0 -lSDL2 -lSDL2_ttf -lplacebo
@@ -189,6 +197,7 @@ SOURCES += \
     host/hostagent.cpp \
     host/hostmanager.cpp \
     host/clipsync.cpp \
+    host/remotefiles.cpp \
     host/boxotray.cpp \
     host/boxoshell.cpp \
     host/boxoupdater.cpp \
@@ -247,6 +256,7 @@ HEADERS += \
     host/hostagent.h \
     host/hostmanager.h \
     host/clipsync.h \
+    host/remotefiles.h \
     host/boxotray.h \
     host/boxoshell.h \
     host/boxoupdater.h \

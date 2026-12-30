@@ -18,6 +18,7 @@
 #include <QSslServer>
 #include <QSslSocket>
 #include <QStandardPaths>
+#include <QThreadPool>
 #include <QUrl>
 #include <QScreen>
 #include <QProcess>
@@ -25,14 +26,10 @@
 
 #ifdef Q_OS_WIN32
 #include <windows.h>
-#include <shlobj.h>
-#include <QtGui/qwindowsmimeconverter.h>
 #endif
 
 // Marks clipboard contents that we put there ourselves, so they aren't sent back
 #define MIME_MARK "application/x-boxolight-remote"
-// Files that are still on the other computer
-#define MIME_REMOTE_FILES "application/x-boxolight-files"
 
 #define MAX_HEADER_SIZE (32 * 1024 * 1024)
 #define MAX_PAYLOAD_SIZE (96 * 1024 * 1024)
@@ -40,29 +37,46 @@
 #define MAX_IMAGE_PIXELS (40 * 1000 * 1000)
 #define MAX_OFFER_FILES 50000
 #define CHUNK_SIZE (256 * 1024)
-#define SEND_WINDOW (4 * 1024 * 1024)
+#define SMALL_CHUNK_SIZE (32 * 1024)
+#define SEND_WINDOW (1024 * 1024)
+// Limits of the data on the way, and how much longer than on an idle line it
+// may take (see ClipWorker::onAck)
+#define MIN_WINDOW (64 * 1024)
+#define FIRST_WINDOW (256 * 1024)
+#define MAX_WINDOW (16 * 1024 * 1024)
+#define EXTRA_DELAY_MS 60
+#define ACK_STEP (32 * 1024)
+// A download that nobody reads is stopped after this time, one that gets
+// nothing from the other side is given up
+#define FETCH_IDLE_MS 10000
+#define FETCH_STALL_MS 30000
 
 // ---------------------------------------------------------------------------
 // Network side
 // ---------------------------------------------------------------------------
 
-ClipWorker::ClipWorker(ClipFetchState* fetchState)
-    : m_Fetch(fetchState)
+ClipWorker::ClipWorker(ClipFetchState* fetchState, RemoteFilesPtr files)
+    : m_Fetch(fetchState), m_Files(files)
 {
-    QString base = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + "/BoxoLight-clip";
+    // The user's own folder, not the common one for temporary files: others
+    // have no business here, and files may be bigger than the memory
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/clip";
     QDir().mkpath(base);
-
-    // Files pasted during earlier sessions are of no use anymore
-    QDateTime limit = QDateTime::currentDateTime().addDays(-1);
-    const auto oldDirs = QDir(base).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-    for (const QFileInfo& info : oldDirs) {
-        if (info.lastModified() < limit) {
-            QDir(info.absoluteFilePath()).removeRecursively();
-        }
-    }
+    QFile::setPermissions(base, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
 
     m_ReceiveRoot = base + "/" + QString::number(QCoreApplication::applicationPid()) + "-" +
             QString::number(QRandomGenerator::global()->generate(), 16);
+
+    // Files pasted during earlier sessions are of no use anymore
+    QThreadPool::globalInstance()->start([base]() {
+        QDateTime limit = QDateTime::currentDateTime().addDays(-1);
+        const auto oldDirs = QDir(base).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& info : oldDirs) {
+            if (info.lastModified() < limit) {
+                QDir(info.absoluteFilePath()).removeRecursively();
+            }
+        }
+    });
 }
 
 ClipWorker::~ClipWorker()
@@ -221,11 +235,16 @@ void ClipWorker::onNewConnection()
 
 void ClipWorker::closeKnock(QSslSocket* socket)
 {
-    for (int i = 0; i < m_Knocks.size(); i++) {
+    bool found = false;
+    for (int i = 0; i < m_Knocks.size() && !found; i++) {
         if (m_Knocks[i].socket == socket) {
             m_Knocks.removeAt(i);
-            break;
+            found = true;
         }
+    }
+    if (!found) {
+        // Became something else meanwhile, and belongs to somebody else
+        return;
     }
     for (auto it = m_Forgets.begin(); it != m_Forgets.end(); ) {
         it = it.value() == socket ? m_Forgets.erase(it) : std::next(it);
@@ -270,6 +289,11 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
         return;
     }
 
+    // Who asked to be forgotten gets nothing but the answer to that
+    if (m_Knocks[index].asked) {
+        return;
+    }
+
     if (type == "auth") {
         int total = m_Guests.size();
         int sameAddress = 0;
@@ -295,9 +319,6 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
     }
 
     if (type == "forget") {
-        if (m_Knocks[index].asked) {
-            return;
-        }
         m_Knocks[index].asked = true;
         socket->read(frameSize);
 
@@ -311,9 +332,6 @@ void ClipWorker::onKnock(QSslSocket* socket, bool timedOut)
         return;
     }
 
-    if (m_Knocks[index].asked) {
-        return;
-    }
     m_Knocks.removeAt(index);
     socket->disconnect(this);
 
@@ -489,8 +507,7 @@ void ClipWorker::dropSocket()
     if (m_DropReceiving) {
         endDropReceive(false);
     }
-    m_Sending = false;
-    m_SendFile.close();
+    m_NextGet = QJsonObject();
     m_Buffer.clear();
 
     if (m_Socket != nullptr) {
@@ -502,7 +519,16 @@ void ClipWorker::dropSocket()
     }
 
     // Whoever waits for files should not wait forever
-    finishFetch(false);
+    for (const auto& weak : std::as_const(m_Offers)) {
+        if (RemoteOfferPtr offer = weak.lock()) {
+            m_Files->setGone(offer);
+        }
+    }
+    m_Offers.clear();
+    m_FetchQueue.clear();
+    if (m_FetchOffer) {
+        endFetch(false);
+    }
 
     if (wasUp) {
         emit linkChanged(false);
@@ -531,8 +557,6 @@ void ClipWorker::onEncrypted()
 
     m_Up = true;
     m_FailedAttempts = 0;
-    m_RemoteSeq = 0;
-    m_RemoteOffer = QJsonObject();
     emit linkChanged(true);
 
     // What was copied before we connected is still what's on the clipboard
@@ -640,7 +664,8 @@ static QString cleanPart(QString part)
     return part;
 }
 
-// Turns a path from the other computer into a safe one under our download directory
+// Turns a path from the other computer into a safe one: a full path for
+// dropped files, a relative one for copied files
 QString ClipWorker::receivePath(const QString& rel)
 {
     QStringList clean;
@@ -661,10 +686,7 @@ QString ClipWorker::receivePath(const QString& rel)
         clean[0] = m_DropNames.value(clean[0]);
         return m_DropDir + "/" + clean.join('/');
     }
-    if (m_ReceiveDir.isEmpty()) {
-        return QString();
-    }
-    return m_ReceiveDir + "/" + clean.join('/');
+    return clean.join('/');
 }
 
 void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payload)
@@ -673,55 +695,107 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
 
     if (type == "c") {
         // A piece of the file being received
+        m_FetchHeard = RemoteFiles::now();
+        m_RunBytes += payload.size();
         if (m_ReceiveFile.isOpen()) {
             qint64 take = qMin<qint64>(payload.size(), m_ReceiveLeft);
             m_ReceiveLeft -= take;
             if (take > 0 && m_ReceiveFile.write(payload.constData(), take) != take) {
-                qWarning() << "Clipboard: can't write" << m_ReceiveFile.fileName();
-                m_ReceiveFile.close();
+                qWarning() << "Clipboard: can't write" << m_ReceiveFile.fileName() << m_ReceiveFile.errorString();
                 if (m_DropReceiving) {
-                    endDropReceive(false);
+                    refuseDrop();
                 }
                 else {
-                    finishFetch(false);
+                    stopFetch(false);
                 }
                 return;
             }
-            QMutexLocker lock(&m_Fetch->mutex);
-            m_Fetch->bytesDone += take;
+            {
+                QMutexLocker lock(&m_Fetch->mutex);
+                m_Fetch->bytesDone += take;
+            }
+            if (!m_DropReceiving) {
+                m_Files->received(m_FetchOffer, m_ReceiveIndex, take);
+            }
         }
+        acknowledge(false);
+    }
+    else if (type == "ack") {
+        onAck(header);
     }
     else if (type == "clip") {
-        // Whoever is downloading the previous offer won't get the rest of it
-        finishFetch(false);
-        m_RemoteSeq = (quint64)header["seq"].toDouble();
-        m_RemoteOffer = header;
-        qInfo() << "Clipboard: remote" << header["kind"].toString() << "offered";
-        emit offerReceived(header, payload);
+        QString kind = header["kind"].toString();
+        qInfo() << "Clipboard: remote" << kind << "offered";
+
+        // A download that goes on isn't touched: it may be for a paste that
+        // was made before this
+        QImage image;
+        RemoteOfferPtr offer;
+        QStringList paths;
+        if (kind == "image") {
+            if (!image.loadFromData(payload, "PNG")) {
+                return;
+            }
+        }
+        else if (kind == "files") {
+            offer = makeOffer(header);
+            if (!offer) {
+                return;
+            }
+#ifdef Q_OS_LINUX
+            if (!m_Fuse) {
+                m_Fuse.reset(new FuseFiles(m_Files));
+            }
+            if (m_Fuse->mount()) {
+                paths = m_Fuse->publish(offer);
+            }
+#endif
+            m_Offers.removeIf([](const std::weak_ptr<RemoteOffer>& weak) { return weak.expired(); });
+            m_Offers << offer;
+        }
+        emit offerReceived(kind, kind == "text" ? payload : QByteArray(), image, offer, paths);
     }
     else if (type == "get") {
         quint64 seq = (quint64)header["seq"].toDouble();
-        if (seq != m_LocalSeq || m_LocalFiles.isEmpty() || m_Sending) {
+        bool counts = header["run"].toInt() > 0;
+        bool resumes = m_Sending && !m_SendIsDrop && counts && seq == m_SendSeq;
+
+        if (!resumes && (seq != m_LocalSeq || m_LocalFiles.isEmpty() || (m_Sending && !counts))) {
             QJsonObject reply;
             reply["t"] = "err";
             reply["seq"] = (double)seq;
+            if (counts) {
+                reply["run"] = header["run"];
+            }
             sendFrame(reply);
             return;
         }
+        if (m_Sending && m_SendIsDrop) {
+            // One thing at a time
+            m_NextGet = header;
+            return;
+        }
 
-        qInfo() << "Clipboard: sending" << m_LocalFiles.size() << "item(s)";
-        startSending(false, seq);
+        // Asking again means that the previous request doesn't count anymore
+        QVector<LocalFile> files = resumes ? m_SendFiles : m_LocalFiles;
+        if (m_Sending) {
+            endSending(false);
+        }
+        qInfo() << "Clipboard: sending" << files.size() << "item(s)" << "from" << header["from"].toInt();
+        m_SendFiles = files;
+        startSending(false, header);
+    }
+    else if (type == "stop") {
+        if (m_Sending && !m_SendIsDrop && header["run"].toInt() == m_SendRun) {
+            qInfo() << "Clipboard: the other side doesn't need the rest";
+            endSending(false);
+        }
     }
     else if (type == "drop") {
         // The other side pushes files to us. Only the computer being
         // controlled takes them.
         quint64 seq = (quint64)header["seq"].toDouble();
-        bool busy;
-        {
-            QMutexLocker lock(&m_Fetch->mutex);
-            busy = m_Fetch->status == ClipFetchState::Running;
-        }
-        if (!m_IsServer || m_DropReceiving || busy) {
+        if (!m_IsServer || m_DropReceiving || m_FetchOffer) {
             QJsonObject reply;
             reply["t"] = "err";
             reply["seq"] = (double)seq;
@@ -754,6 +828,8 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
         m_DropRemoteSeq = seq;
         m_DropReceiving = true;
         m_ReceiveFile.close();
+        m_ReceiveRun = ++m_RunCounter;
+        m_RunSeen = false;
         {
             QMutexLocker lock(&m_Fetch->mutex);
             m_Fetch->dropActive = true;
@@ -766,6 +842,7 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
         QJsonObject request;
         request["t"] = "dget";
         request["seq"] = (double)seq;
+        request["run"] = m_ReceiveRun;
         sendFrame(request);
     }
     else if (type == "dget") {
@@ -779,7 +856,8 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
             emit dropSent(false);
             return;
         }
-        startSending(true, seq);
+        m_SendFiles = m_DropFiles;
+        startSending(true, header);
     }
     else if (type == "cmd") {
         if (m_IsServer) {
@@ -794,25 +872,58 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
             m_Fetch->peerPrivacy = header.contains("privacy") ? (header["privacy"].toBool() ? 1 : 0) : -1;
         }
     }
-    else if (type == "fstart") {
-        m_ReceiveFile.close();
-
+    else if (type == "fstart" || type == "fbad") {
         bool drop = header["drop"].toBool();
-        if (drop != m_DropReceiving ||
-                (quint64)header["seq"].toDouble() != (drop ? m_DropRemoteSeq : m_RemoteSeq)) {
+        if (drop != m_DropReceiving || (!drop && !m_FetchOffer) ||
+                (quint64)header["seq"].toDouble() != (drop ? m_DropRemoteSeq : m_FetchOffer->seq) ||
+                (header.contains("run") && header["run"].toInt() != m_ReceiveRun)) {
+            // Files arrive only when we have asked for them
             return;
         }
-        // Files arrive only when we have asked for them
-        if (!drop && !m_FetchActive) {
+        closeReceived();
+        if (!m_RunSeen) {
+            m_RunSeen = true;
+            m_PeerCounts = header.contains("run");
+            m_RunBytes = 0;
+            m_RunAcked = 0;
+        }
+        m_FetchHeard = RemoteFiles::now();
+
+        int id = header["id"].toInt(-1);
+        if (!drop) {
+            if (id < 0 || id >= m_FetchOffer->items.size()) {
+                return;
+            }
+            // Only this thread changes the states
+            if (type == "fbad") {
+                qWarning() << "Clipboard: the other side can't read" << m_FetchOffer->items[id].name;
+                m_Files->setState(m_FetchOffer, id, RemoteOffer::Failed);
+                return;
+            }
+            if (m_FetchOffer->items[id].state == RemoteOffer::Ready) {
+                return;
+            }
+            m_Files->restart(m_FetchOffer, id);
+            m_ReceiveIndex = id;
+            m_ReceiveLeft = m_FetchOffer->items[id].size;
+            QString path = m_FetchOffer->path(id);
+            if (m_FetchOffer->keep) {
+                QDir().mkpath(QFileInfo(path).absolutePath());
+            }
+            m_ReceiveFile.setFileName(path);
+            // Unbuffered: it is read while we write it
+            if (!m_ReceiveFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Unbuffered)) {
+                qWarning() << "Clipboard: can't create" << path << m_ReceiveFile.errorString();
+                stopFetch(false);
+            }
             return;
         }
 
-        QJsonObject entry = (drop ? m_DropOffer : m_RemoteOffer)["files"].toArray().at(header["id"].toInt(-1)).toObject();
+        QJsonObject entry = m_DropOffer["files"].toArray().at(id).toObject();
         QString path = receivePath(entry["n"].toString());
         if (path.isEmpty()) {
             return;
         }
-
         if (entry["d"].toBool()) {
             QDir().mkpath(path);
         }
@@ -822,23 +933,29 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
             m_ReceiveLeft = (qint64)entry["s"].toDouble();
             if (!m_ReceiveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                 qWarning() << "Clipboard: can't create" << path;
-                if (drop) {
-                    endDropReceive(false);
-                }
-                else {
-                    finishFetch(false);
-                }
+                refuseDrop();
             }
         }
     }
     else if (type == "done") {
+        if (header.contains("run") && header["run"].toInt() != m_ReceiveRun) {
+            return;
+        }
         if (header["drop"].toBool()) {
             if (m_DropReceiving && (quint64)header["seq"].toDouble() == m_DropRemoteSeq) {
+                acknowledge(true);
                 endDropReceive(true);
             }
         }
-        else if ((quint64)header["seq"].toDouble() == m_RemoteSeq) {
-            finishFetch(true);
+        else if (m_FetchOffer && (quint64)header["seq"].toDouble() == m_FetchOffer->seq) {
+            // What hasn't come by now isn't coming
+            closeReceived();
+            for (int i = 0; i < m_FetchOffer->items.size(); i++) {
+                if (m_FetchOffer->items[i].state == RemoteOffer::Missing) {
+                    m_Files->setState(m_FetchOffer, i, RemoteOffer::Failed);
+                }
+            }
+            endFetch(true);
         }
     }
     else if (type == "err") {
@@ -856,8 +973,9 @@ void ClipWorker::handleFrame(const QJsonObject& header, const QByteArray& payloa
                 }
             }
         }
-        else {
-            finishFetch(false);
+        else if (m_FetchOffer && (quint64)header["seq"].toDouble() == m_FetchOffer->seq &&
+                 (!header.contains("run") || header["run"].toInt() == m_ReceiveRun)) {
+            endFetch(false);
         }
     }
     else if (type == "bye") {
@@ -877,25 +995,113 @@ void ClipWorker::onBytesWritten()
     }
 }
 
-void ClipWorker::startSending(bool drop, quint64 seq)
+void ClipWorker::startSending(bool drop, const QJsonObject& request)
 {
     m_Sending = true;
     m_SendIsDrop = drop;
-    m_SendSeq = seq;
-    m_SendIndex = 0;
+    m_SendSeq = (quint64)request["seq"].toDouble();
+    m_SendIndex = qMax(0, qMin(request["from"].toInt(), (int)m_SendFiles.size()));
     m_SendFile.close();
 
-    qint64 total = 0;
-    for (const LocalFile& file : drop ? m_DropFiles : m_LocalFiles) {
-        total += file.size;
+    m_SendRun = request["run"].toInt();
+    m_SentBytes = 0;
+    m_AckedBytes = 0;
+    m_Window = FIRST_WINDOW;
+    m_SlowStart = true;
+    m_LastBytes = false;
+    m_BaseDelay = m_NextBaseDelay = -1;
+    m_BaseDelayTime = RemoteFiles::now();
+    m_SentMarks.clear();
+
+    qint64 total = 0, before = 0;
+    for (int i = 0; i < m_SendFiles.size(); i++) {
+        total += m_SendFiles[i].size;
+        before += i < m_SendIndex ? m_SendFiles[i].size : 0;
     }
     {
         QMutexLocker lock(&m_Fetch->mutex);
         m_Fetch->sendActive = true;
-        m_Fetch->sendDone = 0;
+        m_Fetch->sendDone = before;
         m_Fetch->sendTotal = total;
     }
     pumpSend();
+}
+
+// The pace of sending. All that is sent and not acknowledged yet is either
+// flying or standing in a queue; the more of it, the longer the queue. So the
+// amount grows while an acknowledgement takes about as long as on an idle
+// line and shrinks when it takes noticeably longer.
+void ClipWorker::onAck(const QJsonObject& header)
+{
+    if (!m_Sending || m_SendRun == 0 || header["run"].toInt() != m_SendRun) {
+        return;
+    }
+    qint64 bytes = qMax(m_AckedBytes, qMin((qint64)header["n"].toDouble(), m_SentBytes));
+    qint64 fresh = bytes - m_AckedBytes;
+    m_AckedBytes = bytes;
+    if (m_LastBytes && m_AckedBytes == m_SentBytes) {
+        endSending(true);
+        return;
+    }
+
+    qint64 now = RemoteFiles::now();
+    qint64 delay = -1;
+    while (!m_SentMarks.isEmpty() && m_SentMarks.head().bytes <= bytes) {
+        delay = now - m_SentMarks.dequeue().time;
+    }
+    if (delay >= 0 && fresh > 0) {
+        // The shortest time of the last half a minute or so stands for the
+        // idle line (the way through the network may change)
+        m_BaseDelay = m_BaseDelay < 0 ? delay : qMin(m_BaseDelay, delay);
+        m_NextBaseDelay = m_NextBaseDelay < 0 ? delay : qMin(m_NextBaseDelay, delay);
+        if (now - m_BaseDelayTime > 30000) {
+            m_BaseDelayTime = now;
+            m_BaseDelay = m_NextBaseDelay;
+            m_NextBaseDelay = -1;
+        }
+
+        double room = 1.0 - (double)(delay - m_BaseDelay) / EXTRA_DELAY_MS;
+        if (m_SlowStart && room > 0) {
+            m_Window += fresh;
+        }
+        else {
+            if (m_SlowStart) {
+                m_SlowStart = false;
+                m_Window /= 2;
+            }
+            else if (room > 0) {
+                m_Window += (qint64)(room * fresh * SMALL_CHUNK_SIZE * 2 / m_Window);
+            }
+            else {
+                m_Window -= (qint64)(qMin(1.0, -room) * fresh / 2);
+            }
+        }
+        m_Window = qMax<qint64>(MIN_WINDOW, qMin<qint64>(m_Window, MAX_WINDOW));
+    }
+    pumpSend();
+}
+
+bool ClipWorker::canSend() const
+{
+    if (!m_Sending || m_LastBytes || m_Socket == nullptr ||
+            m_Socket->bytesToWrite() + m_Socket->encryptedBytesToWrite() >= SEND_WINDOW) {
+        return false;
+    }
+    return m_SendRun == 0 || m_SentBytes - m_AckedBytes < m_Window;
+}
+
+// Tells the sender how much has arrived
+void ClipWorker::acknowledge(bool all)
+{
+    if (!m_PeerCounts || !m_RunSeen || m_RunBytes - m_RunAcked < (all ? 1 : ACK_STEP)) {
+        return;
+    }
+    m_RunAcked = m_RunBytes;
+    QJsonObject ack;
+    ack["t"] = "ack";
+    ack["run"] = m_ReceiveRun;
+    ack["n"] = (double)m_RunBytes;
+    sendFrame(ack);
 }
 
 void ClipWorker::endSending(bool ok)
@@ -903,6 +1109,8 @@ void ClipWorker::endSending(bool ok)
     bool drop = m_SendIsDrop;
     m_Sending = false;
     m_SendFile.close();
+    m_SendFiles.clear();
+    m_SentMarks.clear();
     {
         QMutexLocker lock(&m_Fetch->mutex);
         m_Fetch->sendActive = false;
@@ -911,6 +1119,26 @@ void ClipWorker::endSending(bool ok)
         m_DropFiles.clear();
         emit dropSent(ok);
     }
+    if (!m_NextGet.isEmpty() && m_Up) {
+        QJsonObject request = m_NextGet;
+        m_NextGet = QJsonObject();
+        QMetaObject::invokeMethod(this, [this, request]() {
+            if (m_Up) {
+                handleFrame(request, QByteArray());
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
+// Dropped files can't be stored here
+void ClipWorker::refuseDrop()
+{
+    QJsonObject reply;
+    reply["t"] = "err";
+    reply["seq"] = (double)m_DropRemoteSeq;
+    reply["drop"] = true;
+    sendFrame(reply);
+    endDropReceive(false);
 }
 
 void ClipWorker::endDropReceive(bool ok)
@@ -930,37 +1158,56 @@ void ClipWorker::endDropReceive(bool ok)
         qWarning() << "Clipboard: receiving dropped files failed";
     }
     m_DropOffer = QJsonObject();
+    nextFetch();
 }
 
 void ClipWorker::pumpSend()
 {
-    while (m_Sending && m_Socket != nullptr &&
-           m_Socket->bytesToWrite() + m_Socket->encryptedBytesToWrite() < SEND_WINDOW) {
-        const QVector<LocalFile>& list = m_SendIsDrop ? m_DropFiles : m_LocalFiles;
+    while (canSend()) {
+        // What every frame about this transfer says
+        auto frame = [this](const char* type) {
+            QJsonObject header;
+            header["t"] = type;
+            header["seq"] = (double)m_SendSeq;
+            if (m_SendRun != 0) {
+                header["run"] = m_SendRun;
+            }
+            if (m_SendIsDrop) {
+                header["drop"] = true;
+            }
+            return header;
+        };
+        // Older versions can't do without a file, and a drop is all or nothing
+        auto unreadable = [this, frame]() {
+            qWarning() << "Clipboard: can't read" << m_SendFile.fileName() << m_SendFile.errorString();
+            m_SendFile.close();
+            if (m_SendRun == 0 || m_SendIsDrop) {
+                sendFrame(frame("err"));
+                endSending(false);
+                return;
+            }
+            QJsonObject bad = frame("fbad");
+            bad["id"] = m_SendIndex;
+            sendFrame(bad);
+            m_SendIndex++;
+        };
 
         if (!m_SendFile.isOpen()) {
-            if (m_SendIndex >= list.size()) {
-                QJsonObject done;
-                done["t"] = "done";
-                done["seq"] = (double)m_SendSeq;
-                if (m_SendIsDrop) {
-                    done["drop"] = true;
-                }
-                sendFrame(done);
+            if (m_SendIndex >= m_SendFiles.size()) {
+                sendFrame(frame("done"));
                 qInfo() << "Clipboard: sent everything";
+                if (m_SendIsDrop && m_SendRun != 0 && m_AckedBytes < m_SentBytes) {
+                    // "Sent" is said when the files are there
+                    m_LastBytes = true;
+                    return;
+                }
                 endSending(true);
                 return;
             }
 
-            const LocalFile& file = list[m_SendIndex];
-
-            QJsonObject start;
-            start["t"] = "fstart";
-            start["seq"] = (double)m_SendSeq;
+            const LocalFile& file = m_SendFiles[m_SendIndex];
+            QJsonObject start = frame("fstart");
             start["id"] = m_SendIndex;
-            if (m_SendIsDrop) {
-                start["drop"] = true;
-            }
 
             if (file.dir) {
                 sendFrame(start);
@@ -970,47 +1217,65 @@ void ClipWorker::pumpSend()
 
             m_SendFile.setFileName(file.path);
             if (!m_SendFile.open(QIODevice::ReadOnly)) {
-                qWarning() << "Clipboard: can't read" << file.path;
-                QJsonObject error;
-                error["t"] = "err";
-                error["seq"] = (double)m_SendSeq;
-                if (m_SendIsDrop) {
-                    error["drop"] = true;
-                }
-                sendFrame(error);
-                endSending(false);
-                return;
+                unreadable();
+                continue;
             }
+            m_SendLeft = file.size;
             sendFrame(start);
         }
 
-        QByteArray chunk = m_SendFile.read(CHUNK_SIZE);
-        if (chunk.isEmpty()) {
+        if (m_SendLeft <= 0) {
             m_SendFile.close();
             m_SendIndex++;
             continue;
         }
 
+        // Exactly as much as was announced, even if the file has changed
+        qint64 size = m_SendRun != 0 && m_Window < 1024 * 1024 ? SMALL_CHUNK_SIZE : CHUNK_SIZE;
+        QByteArray chunk = m_SendFile.read(qMin(size, m_SendLeft));
+        if (chunk.isEmpty()) {
+            unreadable();
+            continue;
+        }
+        m_SendLeft -= chunk.size();
+
         QJsonObject piece;
         piece["t"] = "c";
         sendFrame(piece, chunk);
+        m_SentBytes += chunk.size();
+        if (m_SendRun != 0) {
+            m_SentMarks.enqueue({ m_SentBytes, RemoteFiles::now() });
+        }
 
         QMutexLocker lock(&m_Fetch->mutex);
         m_Fetch->sendDone += chunk.size();
     }
 }
 
+void ClipWorker::sendImage(QImage image)
+{
+    // The fast level: the picture goes over the network once
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG", 80) || png.size() > MAX_PAYLOAD_SIZE) {
+        return;
+    }
+    QJsonObject header;
+    header["kind"] = "image";
+    sendOffer(header, png);
+}
+
 void ClipWorker::sendOffer(QJsonObject header, QByteArray payload)
 {
-    if (m_Sending && !m_SendIsDrop) {
-        // The files being pasted on the other side are not on our clipboard anymore
+    if (m_Sending && !m_SendIsDrop && m_SendRun == 0) {
+        // The files being pasted on the other side are not on our clipboard
+        // anymore, and versions before 1.8 stop the paste because of that
         QJsonObject reply;
         reply["t"] = "err";
         reply["seq"] = (double)m_SendSeq;
         sendFrame(reply);
         endSending(false);
-        m_Sending = false;
-        m_SendFile.close();
     }
 
     m_LocalSeq++;
@@ -1036,7 +1301,6 @@ bool ClipWorker::collectFiles(const QStringList& paths, QVector<LocalFile>& file
 
     auto add = [&](const QString& rel, const QFileInfo& info) {
         LocalFile file;
-        file.rel = rel;
         file.path = info.absoluteFilePath();
         file.dir = info.isDir();
         file.size = file.dir ? 0 : info.size();
@@ -1046,6 +1310,7 @@ bool ClipWorker::collectFiles(const QStringList& paths, QVector<LocalFile>& file
         QJsonObject entry;
         entry["n"] = rel;
         entry["s"] = (double)file.size;
+        entry["m"] = (double)info.lastModified().toSecsSinceEpoch();
         if (file.dir) {
             entry["d"] = true;
         }
@@ -1146,83 +1411,221 @@ void ClipWorker::sendInfo(QJsonObject info)
     }
 }
 
-void ClipWorker::requestFiles(quint64 seq)
+// Turns the list from the other computer into something that can be shown here
+RemoteOfferPtr ClipWorker::makeOffer(const QJsonObject& header)
 {
-    if (!m_Up || seq != m_RemoteSeq || m_RemoteOffer["kind"].toString() != "files" || m_DropReceiving) {
-        finishFetch(false);
+    static quint64 s_Key = 0;
+
+    auto offer = std::make_shared<RemoteOffer>();
+    offer->key = ++s_Key;
+    offer->seq = (quint64)header["seq"].toDouble();
+    offer->dir = m_ReceiveRoot + "/" + QString::number(offer->key);
+
+    // Cleaning may make two names equal, and some systems don't tell "A" from "a"
+    QSet<QString> used;
+    const QJsonArray files = header["files"].toArray();
+    offer->items.reserve(files.size());
+    for (const QJsonValue& value : files) {
+        QJsonObject entry = value.toObject();
+        QStringList parts;
+        const QStringList rawParts = entry["n"].toString().split('/', Qt::SkipEmptyParts);
+        for (const QString& part : rawParts) {
+            parts << cleanPart(part);
+        }
+
+        RemoteOffer::Item item;
+        item.name = parts.isEmpty() ? QString("_") : parts.join('/');
+        item.dir = entry["d"].toBool();
+        item.size = item.dir ? 0 : qMax<qint64>(0, (qint64)entry["s"].toDouble());
+        item.modified = (qint64)entry["m"].toDouble();
+        if (!item.dir) {
+            QString name = item.name;
+            for (int n = 2; used.contains(item.name.toLower()); n++) {
+                item.name = name + " (" + QString::number(n) + ")";
+            }
+        }
+        used.insert(item.name.toLower());
+        if (!item.name.contains('/') && !offer->top.contains(item.name)) {
+            offer->top << item.name;
+        }
+        // Nothing to download
+        item.state = item.size == 0 ? RemoteOffer::Ready : RemoteOffer::Missing;
+        offer->total += item.size;
+        offer->items << item;
+    }
+
+    return offer->items.isEmpty() ? nullptr : offer;
+}
+
+void ClipWorker::requestFiles(RemoteOfferPtr offer)
+{
+    if (offer == m_FetchOffer || m_FetchQueue.contains(offer)) {
         return;
     }
-    {
-        QMutexLocker lock(&m_Fetch->mutex);
-        m_Fetch->bytesTotal = (qint64)m_RemoteOffer["total"].toDouble();
+    if (!m_Up || offer->gone) {
+        m_Files->fetchEnded(offer, false);
+        return;
+    }
+    m_FetchQueue.enqueue(offer);
+    nextFetch();
+}
+
+void ClipWorker::nextFetch()
+{
+    while (m_Up && !m_FetchOffer && !m_DropReceiving && !m_FetchQueue.isEmpty()) {
+        beginFetch(m_FetchQueue.dequeue());
+    }
+}
+
+void ClipWorker::beginFetch(const RemoteOfferPtr& offer)
+{
+    if (!QDir().mkpath(offer->dir)) {
+        qWarning() << "Clipboard: can't create" << offer->dir;
+        m_Files->fetchEnded(offer, false);
+        return;
+    }
+    if (offer->keep) {
+        // Real files for whoever pastes, so the empty ones count too
+        for (int i = 0; i < offer->items.size(); i++) {
+            if (offer->items[i].dir) {
+                QDir().mkpath(offer->path(i));
+            }
+            else if (offer->items[i].size == 0) {
+                QDir().mkpath(QFileInfo(offer->path(i)).absolutePath());
+                QFile empty(offer->path(i));
+                (void)empty.open(QIODevice::WriteOnly);
+            }
+        }
     }
 
-    m_ReceiveFile.close();
-    m_FetchActive = true;
-    m_ReceiveDir = m_ReceiveRoot + "/" + QString::number(seq);
-    QDir(m_ReceiveDir).removeRecursively();
-    QDir().mkpath(m_ReceiveDir);
+    // A download that was stopped goes on with the first file that isn't here
+    int from = 0;
+    qint64 done = 0;
+    while (from < offer->items.size() && offer->items[from].state != RemoteOffer::Missing) {
+        done += offer->items[from].size;
+        from++;
+    }
+    if (from == offer->items.size()) {
+        m_Files->fetchEnded(offer, true);
+        return;
+    }
 
-    qInfo() << "Clipboard: paste requested, downloading" << m_RemoteOffer["files"].toArray().size() << "item(s)";
+    m_FetchOffer = offer;
+    m_FetchHeard = RemoteFiles::now();
+    m_ReceiveIndex = -1;
+    m_ReceiveRun = ++m_RunCounter;
+    m_RunSeen = false;
+    {
+        QMutexLocker lock(&m_Fetch->mutex);
+        m_Fetch->fetchActive = true;
+        m_Fetch->bytesDone = done;
+        m_Fetch->bytesTotal = offer->total;
+    }
+    if (m_FetchTimer == nullptr) {
+        m_FetchTimer = new QTimer(this);
+        connect(m_FetchTimer, &QTimer::timeout, this, &ClipWorker::onFetchTimer);
+    }
+    m_FetchTimer->start(1000);
+
+    qInfo() << "Clipboard: paste requested, downloading" << offer->items.size() << "item(s) from" << from;
 
     QJsonObject request;
     request["t"] = "get";
-    request["seq"] = (double)seq;
+    request["seq"] = (double)offer->seq;
+    request["run"] = m_ReceiveRun;
+    request["from"] = from;
     sendFrame(request);
 }
 
-void ClipWorker::finishFetch(bool ok)
+void ClipWorker::onFetchTimer()
 {
-    if (!m_DropReceiving) {
-        m_ReceiveFile.close();
-    }
-    m_FetchActive = false;
-
-    QMutexLocker lock(&m_Fetch->mutex);
-    if (m_Fetch->status != ClipFetchState::Running) {
+    if (!m_FetchOffer) {
+        m_FetchTimer->stop();
         return;
     }
 
-    if (ok) {
-        QStringList paths;
-        const QJsonArray top = m_RemoteOffer["top"].toArray();
-        for (const QJsonValue& name : top) {
-            QString path = receivePath(name.toString());
-            if (!path.isEmpty() && QFileInfo::exists(path)) {
-                paths << QDir::toNativeSeparators(path);
-            }
-        }
-        m_Fetch->paths = paths;
-        m_Fetch->status = paths.isEmpty() ? ClipFetchState::Failed : ClipFetchState::Done;
-        qInfo() << "Clipboard: download finished," << m_Fetch->bytesDone << "bytes";
+    qint64 now = RemoteFiles::now();
+    if (now - m_FetchHeard > FETCH_STALL_MS) {
+        qWarning() << "Clipboard: nothing comes from the other side";
+        stopFetch(false);
+        return;
     }
-    else {
-        m_Fetch->status = ClipFetchState::Failed;
-        qWarning() << "Clipboard: download failed";
+
+    bool idle;
+    {
+        QMutexLocker lock(&m_Files->mutex);
+        idle = !m_FetchOffer->keep && m_FetchOffer->readers == 0 && now - m_FetchOffer->lastUse > FETCH_IDLE_MS;
     }
-    m_Fetch->cond.wakeAll();
+    // Versions before 1.8 can't be stopped
+    if (idle && m_PeerCounts) {
+        qInfo() << "Clipboard: nobody reads the files anymore, stopping";
+        stopFetch(true);
+    }
+}
+
+// Ends the download from this side
+void ClipWorker::stopFetch(bool ok)
+{
+    QJsonObject stop;
+    stop["t"] = "stop";
+    stop["run"] = m_ReceiveRun;
+    sendFrame(stop);
+    m_FetchStopped = true;
+    endFetch(ok);
+}
+
+// The file that was being received ends here, complete or not
+void ClipWorker::closeReceived()
+{
+    m_ReceiveFile.close();
+    if (m_FetchOffer && m_ReceiveIndex >= 0 && m_ReceiveLeft > 0 && !m_FetchStopped) {
+        // The other side has gone on to the next one: it became shorter there
+        m_Files->setState(m_FetchOffer, m_ReceiveIndex, RemoteOffer::Failed);
+    }
+    m_ReceiveIndex = -1;
+}
+
+void ClipWorker::endFetch(bool ok)
+{
+    RemoteOfferPtr offer = m_FetchOffer;
+    if (ok || m_FetchStopped) {
+        closeReceived();
+    }
+    m_ReceiveFile.close();
+    m_ReceiveIndex = -1;
+    m_FetchStopped = false;
+    m_FetchOffer.reset();
+    {
+        QMutexLocker lock(&m_Fetch->mutex);
+        m_Fetch->fetchActive = false;
+        qInfo() << "Clipboard: download" << (ok ? "finished," : "failed,") << m_Fetch->bytesDone << "bytes";
+    }
+    m_Files->fetchEnded(offer, ok);
+    nextFetch();
 }
 
 // ---------------------------------------------------------------------------
 // Clipboard side
 // ---------------------------------------------------------------------------
 
-// Files that are still on the other computer. Nothing is downloaded until
-// somebody asks for the data, which is what happens on paste.
+#ifndef Q_OS_WIN32
+// Files that are still on the other computer, for systems that know files by
+// their paths
 class RemoteFilesMime : public QMimeData
 {
 public:
-    RemoteFilesMime(ClipLink* link, quint64 seq)
-        : m_Link(link), m_Seq(seq) {}
+    // "paths" is empty when files can't be read on demand here
+    RemoteFilesMime(ClipLink* link, RemoteFilesPtr files, const RemoteOfferPtr& offer, const QStringList& paths)
+        : m_Link(link), m_Files(files), m_Offer(offer), m_Paths(paths) {}
+
+    ~RemoteFilesMime() override
+    {
+        m_Files->release(m_Offer);
+    }
 
     QStringList formats() const override
     {
-#ifdef Q_OS_WIN32
-        // Turned into the native file list by RemoteFilesConverter below
-        return QStringList() << MIME_MARK << MIME_REMOTE_FILES;
-#else
         return QStringList() << MIME_MARK << "text/uri-list" << "x-special/gnome-copied-files";
-#endif
     }
 
     bool hasFormat(const QString& mimeType) const override
@@ -1236,7 +1639,7 @@ protected:
         if (mimeType == MIME_MARK) {
             return QByteArray("1");
         }
-        if (!formats().contains(mimeType) || m_Link.isNull()) {
+        if (!formats().contains(mimeType)) {
             return QVariant();
         }
 
@@ -1247,13 +1650,12 @@ protected:
             return QVariant();
         }
 
-        QStringList paths;
-        if (!m_Link->fetchFiles(m_Seq, paths)) {
-            return QVariant();
-        }
-
-        if (mimeType == MIME_REMOTE_FILES) {
-            return paths.join('\n').toUtf8();
+        QStringList paths = m_Paths;
+        if (paths.isEmpty()) {
+            // This blocks until the files are here
+            if (m_Link.isNull() || !m_Files->fetchAll(m_Offer, paths, m_Link->tick)) {
+                return QVariant();
+            }
         }
 
         QByteArray uris;
@@ -1273,105 +1675,24 @@ protected:
 
 private:
     QPointer<ClipLink> m_Link;
-    quint64 m_Seq;
-};
-
-#ifdef Q_OS_WIN32
-// Tells Windows that our "files on the other computer" are a regular list of
-// files (CF_HDROP). Windows asks for the list when the user pastes; that's
-// when the download happens.
-class RemoteFilesConverter : public QWindowsMimeConverter
-{
-public:
-    bool canConvertFromMime(const FORMATETC& formatetc, const QMimeData* mimeData) const override
-    {
-        return formatetc.cfFormat == CF_HDROP && (formatetc.tymed & TYMED_HGLOBAL) &&
-                mimeData->hasFormat(MIME_REMOTE_FILES);
-    }
-
-    bool convertFromMime(const FORMATETC& formatetc, const QMimeData* mimeData, STGMEDIUM* pmedium) const override
-    {
-        if (!canConvertFromMime(formatetc, mimeData)) {
-            return false;
-        }
-
-        // This is the call that blocks while the files are downloaded
-        QByteArray data = mimeData->data(MIME_REMOTE_FILES);
-        if (data.isEmpty()) {
-            return false;
-        }
-
-        const QStringList paths = QString::fromUtf8(data).split('\n', Qt::SkipEmptyParts);
-        qsizetype chars = 1;
-        for (const QString& path : paths) {
-            chars += path.size() + 1;
-        }
-
-        HGLOBAL global = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
-        if (global == nullptr) {
-            return false;
-        }
-
-        DROPFILES* dropFiles = (DROPFILES*)GlobalLock(global);
-        dropFiles->pFiles = sizeof(DROPFILES);
-        dropFiles->fWide = TRUE;
-        wchar_t* out = (wchar_t*)((char*)dropFiles + sizeof(DROPFILES));
-        for (const QString& path : paths) {
-            memcpy(out, path.utf16(), path.size() * sizeof(wchar_t));
-            out += path.size();
-            *out++ = 0;
-        }
-        *out = 0;
-        GlobalUnlock(global);
-
-        pmedium->tymed = TYMED_HGLOBAL;
-        pmedium->hGlobal = global;
-        pmedium->pUnkForRelease = nullptr;
-        return true;
-    }
-
-    QList<FORMATETC> formatsForMime(const QString& mimeType, const QMimeData* mimeData) const override
-    {
-        QList<FORMATETC> formats;
-        if (mimeType == MIME_REMOTE_FILES && mimeData->hasFormat(MIME_REMOTE_FILES)) {
-            FORMATETC format;
-            format.cfFormat = CF_HDROP;
-            format.ptd = nullptr;
-            format.dwAspect = DVASPECT_CONTENT;
-            format.lindex = -1;
-            format.tymed = TYMED_HGLOBAL;
-            formats.append(format);
-        }
-        return formats;
-    }
-
-    bool canConvertToMime(const QString&, IDataObject*) const override
-    {
-        return false;
-    }
-
-    QVariant convertToMime(const QString&, IDataObject*, QMetaType) const override
-    {
-        return QVariant();
-    }
-
-    QString mimeForFormat(const FORMATETC&) const override
-    {
-        return QString();
-    }
+    RemoteFilesPtr m_Files;
+    RemoteOfferPtr m_Offer;
+    QStringList m_Paths;
 };
 #endif
 
 ClipLink::ClipLink(QObject* parent)
-    : QObject(parent)
+    : QObject(parent), m_Files(std::make_shared<RemoteFiles>())
 {
 #ifdef Q_OS_WIN32
-    // Registers itself with Qt, has to live as long as the application
-    static RemoteFilesConverter* s_Converter = new RemoteFilesConverter();
-    Q_UNUSED(s_Converter);
+    m_Ole.reset(new OleFiles(m_Files));
 #endif
 
-    m_Worker = new ClipWorker(&m_Fetch);
+    m_Worker = new ClipWorker(&m_Fetch, m_Files);
+    ClipWorker* worker = m_Worker;
+    m_Files->setNeed([worker](RemoteOfferPtr offer) {
+        QMetaObject::invokeMethod(worker, [worker, offer]() { worker->requestFiles(offer); }, Qt::QueuedConnection);
+    });
     m_Worker->moveToThread(&m_Thread);
     connect(&m_Thread, &QThread::finished, m_Worker, &QObject::deleteLater);
     connect(m_Worker, &ClipWorker::offerReceived, this, &ClipLink::onOfferReceived);
@@ -1401,18 +1722,35 @@ ClipLink::ClipLink(QObject* parent)
 
 ClipLink::~ClipLink()
 {
-    {
-        // Nobody should be waiting for us anymore
-        QMutexLocker lock(&m_Fetch.mutex);
-        if (m_Fetch.status == ClipFetchState::Running) {
-            m_Fetch.status = ClipFetchState::Failed;
-        }
-        m_Fetch.cond.wakeAll();
-    }
+    // The files go together with the connection
+    takeFilesOff();
+    m_Files->setNeed(nullptr);
+#ifdef Q_OS_WIN32
+    m_Ole.reset();
+#endif
 
     QMetaObject::invokeMethod(m_Worker, "stop", Qt::BlockingQueuedConnection);
     m_Thread.quit();
     m_Thread.wait();
+}
+
+// Files that can't be fetched anymore have no place on the clipboard
+void ClipLink::takeFilesOff()
+{
+    if (qGuiApp == nullptr) {
+        // The program is ending, and the clipboard is gone before us
+        return;
+    }
+#ifdef Q_OS_WIN32
+    if (m_Ole) {
+        m_Ole->publish(nullptr);
+    }
+#else
+    const QMimeData* mimeData = QGuiApplication::clipboard()->mimeData();
+    if (dynamic_cast<const RemoteFilesMime*>(mimeData) != nullptr) {
+        QGuiApplication::clipboard()->clear();
+    }
+#endif
 }
 
 void ClipLink::startServer(int port, QString certPath, QString keyPath, QString statePath)
@@ -1506,15 +1844,6 @@ void ClipLink::forgetDevice(QString host, int port, QByteArray certPem, QByteArr
 void ClipLink::onLinkChanged(bool up)
 {
     m_Up = up;
-    {
-        // Another device counts its offers from the start again
-        QMutexLocker lock(&m_Fetch.mutex);
-        if (m_Fetch.status != ClipFetchState::Running) {
-            m_Fetch.seq = 0;
-            m_Fetch.status = ClipFetchState::Idle;
-            m_Fetch.paths.clear();
-        }
-    }
     if (up) {
         // The other side has just learned what we had; forget what it had
         m_LastText.clear();
@@ -1527,6 +1856,7 @@ void ClipLink::onLinkChanged(bool up)
         }
     }
     else {
+        takeFilesOff();
         QMutexLocker lock(&m_Fetch.mutex);
         m_Fetch.peerScreens = 0;
         m_Fetch.peerScreen = QSize();
@@ -1579,7 +1909,7 @@ void ClipLink::setHostInfo(QJsonObject info)
 bool ClipLink::transfer(QString& text, double& fraction)
 {
     QMutexLocker lock(&m_Fetch.mutex);
-    if (m_Fetch.status == ClipFetchState::Running || m_Fetch.dropActive) {
+    if (m_Fetch.fetchActive || m_Fetch.dropActive) {
         text = Tr("Receiving files");
         fraction = m_Fetch.bytesTotal > 0 ? qMin(1.0, (double)m_Fetch.bytesDone / m_Fetch.bytesTotal) : -1;
         return true;
@@ -1627,6 +1957,11 @@ void ClipLink::onClipboardChanged()
         return;
     }
 
+#ifdef Q_OS_WIN32
+    if (OleFiles::onClipboard()) {
+        return;
+    }
+#endif
     const QMimeData* mimeData = QGuiApplication::clipboard()->mimeData();
     if (mimeData == nullptr || mimeData->hasFormat(MIME_MARK)) {
         // Empty or put there by us
@@ -1642,6 +1977,9 @@ void ClipLink::onClipboardChanged()
             }
         }
         if (!paths.isEmpty()) {
+            // The same text copied after this is news again
+            m_LastText.clear();
+            m_LastImage = QImage();
             QMetaObject::invokeMethod(m_Worker, "sendFilesOffer", Qt::QueuedConnection,
                                       Q_ARG(QStringList, paths));
             return;
@@ -1654,6 +1992,7 @@ void ClipLink::onClipboardChanged()
             return;
         }
         m_LastText = text;
+        m_LastImage = QImage();
 
         QJsonObject header;
         header["kind"] = "text";
@@ -1668,98 +2007,56 @@ void ClipLink::onClipboardChanged()
             return;
         }
         m_LastImage = image;
+        m_LastText.clear();
 
-        QByteArray png;
-        QBuffer buffer(&png);
-        buffer.open(QIODevice::WriteOnly);
-        if (!image.save(&buffer, "PNG") || png.size() > MAX_PAYLOAD_SIZE) {
-            return;
-        }
-
-        QJsonObject header;
-        header["kind"] = "image";
-        QMetaObject::invokeMethod(m_Worker, "sendOffer", Qt::QueuedConnection,
-                                  Q_ARG(QJsonObject, header), Q_ARG(QByteArray, png));
+        // Packing a picture takes a while, this thread has better things to do
+        QMetaObject::invokeMethod(m_Worker, "sendImage", Qt::QueuedConnection, Q_ARG(QImage, image));
     }
 }
 
-void ClipLink::onOfferReceived(QJsonObject header, QByteArray payload)
+void ClipLink::onOfferReceived(QString kind, QByteArray payload, QImage image, RemoteOfferPtr offer, QStringList paths)
 {
-    if (!m_ShareClipboard) {
+    if (!m_ShareClipboard || (offer && offer->gone)) {
+        if (offer) {
+            m_Files->release(offer);
+        }
         return;
     }
 
-    QString kind = header["kind"].toString();
-    QMimeData* mimeData;
+    m_LastText.clear();
+    m_LastImage = QImage();
 
+    if (kind == "files") {
+#ifdef Q_OS_WIN32
+        Q_UNUSED(paths);
+        m_Ole->publish(offer);
+#else
+        // Without paths the files will be here only as a whole, under their
+        // own names, and whoever pastes them reads them in its own time
+        offer->keep = paths.isEmpty();
+        QGuiApplication::clipboard()->setMimeData(new RemoteFilesMime(this, m_Files, offer, paths));
+#endif
+        return;
+    }
+
+    QMimeData* mimeData = new QMimeData();
     if (kind == "text") {
-        QString text = QString::fromUtf8(payload);
-        m_LastText = text;
-        mimeData = new QMimeData();
-        mimeData->setText(text);
-        mimeData->setData(MIME_MARK, "1");
+        m_LastText = QString::fromUtf8(payload);
+        mimeData->setText(m_LastText);
     }
     else if (kind == "image") {
-        QImage image;
-        if (!image.loadFromData(payload, "PNG")) {
-            return;
-        }
         m_LastImage = image;
-        mimeData = new QMimeData();
         mimeData->setImageData(image);
-        mimeData->setData(MIME_MARK, "1");
-    }
-    else if (kind == "files") {
-        mimeData = new RemoteFilesMime(this, (quint64)header["seq"].toDouble());
     }
     else {
+        delete mimeData;
         return;
     }
-
-    QGuiApplication::clipboard()->setMimeData(mimeData);
-}
-
-bool ClipLink::fetchFiles(quint64 seq, QStringList& paths)
-{
-    QMutexLocker lock(&m_Fetch.mutex);
-
-    // The same paste asks more than once (and so does the next paste)
-    if (m_Fetch.seq == seq && m_Fetch.status == ClipFetchState::Done) {
-        paths = m_Fetch.paths;
-        return true;
-    }
-
-    if (!(m_Fetch.seq == seq && m_Fetch.status == ClipFetchState::Running)) {
-        m_Fetch.seq = seq;
-        m_Fetch.status = ClipFetchState::Running;
-        m_Fetch.paths.clear();
-        m_Fetch.bytesDone = 0;
-        QMetaObject::invokeMethod(m_Worker, "requestFiles", Qt::QueuedConnection, Q_ARG(quint64, seq));
-    }
-
-    while (m_Fetch.status == ClipFetchState::Running) {
-        m_Fetch.cond.wait(&m_Fetch.mutex, 250);
-
-        // Lets the stream show how far the download is
-        if (tick) {
-            m_Fetch.mutex.unlock();
-            tick();
-            m_Fetch.mutex.lock();
-        }
-
+    mimeData->setData(MIME_MARK, "1");
 #ifdef Q_OS_WIN32
-        // We're inside a paste and can't run our message loop, but a look at
-        // the queue keeps Windows from declaring the stream window hung.
-        MSG msg;
-        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_NOYIELD);
+    m_Ole->forgetPending();
 #endif
-    }
-
-    if (m_Fetch.seq == seq && m_Fetch.status == ClipFetchState::Done) {
-        paths = m_Fetch.paths;
-        return true;
-    }
-    return false;
+    QGuiApplication::clipboard()->setMimeData(mimeData);
 }
 
 void ClipLink::runTestCommand()
@@ -1790,6 +2087,16 @@ void ClipLink::runTestCommand()
         mimeData->setUrls(urls);
         clipboard->setMimeData(mimeData);
     }
+    else if (verb == "image") {
+        // Width and height, noisy enough not to pack into nothing
+        QImage image(argument.section(' ', 0, 0).toInt(), argument.section(' ', 1, 1).toInt(), QImage::Format_RGB32);
+        for (int y = 0; y < image.height(); y++) {
+            for (int x = 0; x < image.width(); x++) {
+                image.setPixel(x, y, qRgb(x ^ y, x * y / 7, x + y));
+            }
+        }
+        clipboard->setImage(image);
+    }
     else if (verb == "drop") {
         sendDrop(argument.split('|', Qt::SkipEmptyParts));
     }
@@ -1803,9 +2110,6 @@ void ClipLink::runTestCommand()
         const QMimeData* mimeData = clipboard->mimeData();
         if (mimeData == nullptr) {
             result = "empty";
-        }
-        else if (mimeData->hasFormat(MIME_REMOTE_FILES)) {
-            result = "files:" + QString::fromUtf8(mimeData->data(MIME_REMOTE_FILES)).replace('\n', '|');
         }
         else if (mimeData->hasFormat(MIME_MARK) && mimeData->hasFormat("text/uri-list")) {
             // The way another program gets it
@@ -1836,7 +2140,7 @@ void ClipLink::runTestCommand()
         else {
             result = "formats:" + mimeData->formats().join(',');
         }
-        result += "\nformats:" + mimeData->formats().join(',');
+        result += "\nformats:" + (mimeData != nullptr ? mimeData->formats().join(',') : QString());
         result += m_Up ? "\nlink:up" : "\nlink:down";
     }
 
